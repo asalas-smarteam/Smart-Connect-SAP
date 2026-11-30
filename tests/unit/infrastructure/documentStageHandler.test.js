@@ -186,4 +186,42 @@ describe('documentStage.handler', () => {
     });
     expect(result.status).toBe('updated');
   });
+
+  it('builds the SAP reader per process call from the factory with the tenant context', async () => {
+    const reader = jest.fn(async () => ({ DocumentLines: [{ BaseType: 17, BaseEntry: 100 }] }));
+    const createFetchSapDocument = jest.fn(() => reader);
+    const { process } = createDocumentStageHandler({ createFetchSapDocument, logger });
+    const config = { ...clientConfig, objectType: 'invoice' };
+
+    const result = await process({
+      token: 'tok',
+      item: item([{ BaseType: 15, BaseEntry: 9 }], 902),
+      clientConfig: config,
+      tenantModels,
+    });
+
+    expect(createFetchSapDocument).toHaveBeenCalledWith({ clientConfig: config, tenantModels });
+    expect(reader).toHaveBeenCalledWith({ baseType: 15, docEntry: 9 });
+    expect(result.status).toBe('updated');
+  });
+
+  it('prefers the factory over a static fetchSapDocument', async () => {
+    const fetchSapDocument = jest.fn(async () => null);
+    const reader = jest.fn(async () => ({ DocumentLines: [{ BaseType: 17, BaseEntry: 100 }] }));
+    const { process } = createDocumentStageHandler({
+      fetchSapDocument,
+      createFetchSapDocument: () => reader,
+      logger,
+    });
+
+    await process({
+      token: 'tok',
+      item: item([{ BaseType: 15, BaseEntry: 9 }]),
+      clientConfig,
+      tenantModels,
+    });
+
+    expect(reader).toHaveBeenCalled();
+    expect(fetchSapDocument).not.toHaveBeenCalled();
+  });
 });

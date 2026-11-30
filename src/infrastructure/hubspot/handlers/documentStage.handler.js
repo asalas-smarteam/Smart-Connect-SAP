@@ -24,13 +24,25 @@ const sapDocumentLinkRepository = new MongooseSapDocumentLinkRepository();
  * Thin sync handler: binds the real adapters (Mongo, HubSpot) to the
  * ProcessSapDocumentStage ports. `fetchSapDocument({ baseType, docEntry })` is the
  * injected SAP reader; without it only documents based directly on orders resolve.
+ * SAP credentials are per tenant and only known at process time, so a
+ * `createFetchSapDocument({ clientConfig, tenantModels })` factory can supply the
+ * reader instead; when present it wins over the static `fetchSapDocument`.
  */
-export function createDocumentStageHandler({ fetchSapDocument, logger: defaultLogger } = {}) {
+export function createDocumentStageHandler({
+  fetchSapDocument,
+  createFetchSapDocument,
+  logger: defaultLogger,
+} = {}) {
   async function process({ token, item, clientConfig, tenantModels, logger = defaultLogger }) {
     const documentType = OBJECT_TYPE_TO_DOCUMENT_TYPE[clientConfig?.objectType];
     if (!documentType) {
       return { status: 'skipped', reason: UNSUPPORTED_OBJECT_TYPE };
     }
+
+    const resolvedFetchSapDocument =
+      typeof createFetchSapDocument === 'function'
+        ? createFetchSapDocument({ clientConfig, tenantModels })
+        : fetchSapDocument;
 
     // One request per pipeline within a single process call.
     const stageOrderCache = new Map();
@@ -42,7 +54,7 @@ export function createDocumentStageHandler({ fetchSapDocument, logger: defaultLo
           hubspotCredentialId: clientConfig?.hubspotCredentialId,
           sapDocEntry,
         }),
-      fetchSapDocument: fetchSapDocument ?? (async () => null),
+      fetchSapDocument: resolvedFetchSapDocument ?? (async () => null),
       getDocumentStageConfig: () => getDocumentStageSyncConfig({ tenantModels }),
       getLegacyStageConfig: () => getUpdateDealStageConfig({ tenantModels }),
       getDealPipelineAndStage: (dealId) => getDealPipelineAndStage(token, dealId),
