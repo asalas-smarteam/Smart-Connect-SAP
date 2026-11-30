@@ -104,6 +104,26 @@ const BASE_DEFAULT_SAP_FILTERS = [
     dynamicType: 'time',
     active: true,
   },
+  {
+    objectType: 'delivery',
+    property: 'UpdateDate',
+    operator: 'ge',
+    value: null,
+    isDefault: true,
+    isDynamic: true,
+    dynamicType: 'date',
+    active: true,
+  },
+  {
+    objectType: 'delivery',
+    property: 'UpdateTime',
+    operator: 'ge',
+    value: null,
+    isDefault: true,
+    isDynamic: true,
+    dynamicType: 'time',
+    active: true,
+  },
   // --- SAP S/4HANA -------------------------------------------------------
   // Validated against a live Gateway: `Customer ne ''` isolates the customer
   // role (8.300 of 14.394 business partners have no customer role) and the

@@ -2,6 +2,7 @@ import {
   ensureDefaultCompanyEmployeeMappings,
   ensureDefaultContactEmployeeMappings,
   ensureDefaultDealMappings,
+  ensureDefaultDeliveryMappings,
   ensureDefaultInvoiceMappings,
   ensureDefaultProductMappings,
 } from '#application/services/defaultClientConfigMappings.service.js';
@@ -20,6 +21,7 @@ export class DefaultClientConfigMappingInitializer {
     await ensureDefaultDealMappings({ FieldMapping, clientConfig, sapFlavor });
     await ensureDefaultProductMappings({ FieldMapping, clientConfig, sapFlavor });
     await ensureDefaultInvoiceMappings({ FieldMapping, clientConfig });
+    await ensureDefaultDeliveryMappings({ FieldMapping, clientConfig });
   }
 }
 
