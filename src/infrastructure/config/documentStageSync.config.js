@@ -16,12 +16,18 @@ function normalizeStages(stages) {
   return result;
 }
 
+function normalizeNumberProperty(value) {
+  if (typeof value !== 'string') return null;
+  return value.trim() || null;
+}
+
 function normalizeDocument(value) {
-  if (!isPlainObject(value)) return { isRequired: false, stages: {} };
+  if (!isPlainObject(value)) return { isRequired: false, stages: {}, numberProperty: null };
 
   return {
     isRequired: value.isRequired === true || value.isRequired === 'true',
     stages: normalizeStages(value.stages),
+    numberProperty: normalizeNumberProperty(value.numberProperty),
   };
 }
 

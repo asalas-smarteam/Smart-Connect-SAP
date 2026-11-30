@@ -31,16 +31,33 @@ describe('getDocumentStageSyncConfig', () => {
     expect(findOne).toHaveBeenCalledWith({ key: 'documentStageSync' });
     expect(result).toEqual({
       documents: {
-        invoice: { isRequired: true, stages: { 111: '222', p2: 's3' } },
-        delivery: { isRequired: false, stages: { p1: 's1' } },
+        invoice: { isRequired: true, stages: { 111: '222', p2: 's3' }, numberProperty: null },
+        delivery: { isRequired: false, stages: { p1: 's1' }, numberProperty: null },
       },
     });
+  });
+
+  it.each([
+    ['padded', '  fact_num ', 'fact_num'],
+    ['plain', 'fact_num', 'fact_num'],
+    ['blank', '   ', null],
+    ['empty', '', null],
+    ['number', 5, null],
+    ['object', {}, null],
+    ['null', null, null],
+    ['missing', undefined, null],
+  ])('normalizes numberProperty (%s)', async (_label, raw, expected) => {
+    const { models } = modelsWith({
+      documents: { invoice: { isRequired: true, stages: {}, numberProperty: raw } },
+    });
+    const result = await getDocumentStageSyncConfig({ tenantModels: models });
+    expect(result.documents.invoice.numberProperty).toBe(expected);
   });
 
   it('reads from tenantContext.tenantModels and works without lean', async () => {
     const { models } = modelsWith({ documents: { creditNote: { isRequired: true, stages: { p: 's' } } } }, { lean: false });
     const result = await getDocumentStageSyncConfig({ tenantContext: { tenantModels: models } });
-    expect(result.documents.creditNote).toEqual({ isRequired: true, stages: { p: 's' } });
+    expect(result.documents.creditNote).toEqual({ isRequired: true, stages: { p: 's' }, numberProperty: null });
   });
 
   it.each([undefined, null, 'x', 5, [], { documents: [] }, { documents: 'x' }, {}])(
@@ -54,9 +71,9 @@ describe('getDocumentStageSyncConfig', () => {
   it('defaults a malformed document entry to disabled without stages', async () => {
     const { models } = modelsWith({ documents: { invoice: 'x', delivery: { stages: [] }, creditNote: { isRequired: 'yes' } } });
     const result = await getDocumentStageSyncConfig({ tenantModels: models });
-    expect(result.documents.invoice).toEqual({ isRequired: false, stages: {} });
-    expect(result.documents.delivery).toEqual({ isRequired: false, stages: {} });
-    expect(result.documents.creditNote).toEqual({ isRequired: false, stages: {} });
+    expect(result.documents.invoice).toEqual({ isRequired: false, stages: {}, numberProperty: null });
+    expect(result.documents.delivery).toEqual({ isRequired: false, stages: {}, numberProperty: null });
+    expect(result.documents.creditNote).toEqual({ isRequired: false, stages: {}, numberProperty: null });
   });
 
   it('returns no documents without a Configuration model', async () => {
