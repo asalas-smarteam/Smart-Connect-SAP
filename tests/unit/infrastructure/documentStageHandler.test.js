@@ -55,7 +55,7 @@ describe('documentStage.handler', () => {
     mockHubspotGet.mockImplementation(async (_token, path) =>
       path.startsWith('/crm/v3/pipelines/deals/')
         ? {
-            results: [
+            stages: [
               { id: '1', displayOrder: 0 },
               { id: '2', displayOrder: 1 },
               { id: '3', displayOrder: 2 },
