@@ -76,12 +76,14 @@ function getAdditionalFieldsByObjectType(objectType) {
 // (DocumentLines[].BaseEntry con BaseType 17 apuntando al DocEntry de la orden), así que sin
 // DocumentLines no puede identificar ninguna orden y descartaría todas las facturas.
 //
-// Este mecanismo SOLO existe acá, en buildServiceLayerUrl: sólo cubre objectType 'invoice' en
+// Este mecanismo SOLO existe acá, en buildServiceLayerUrl: sólo cubre objectType 'invoice' y 'delivery' en
 // modo SERVICE_LAYER. Una ClientConfig de facturas en STORE_PROCEDURE, SQL_SCRIPT, API o
 // S4_ODATA nunca pasa por este builder, así que nunca trae DocumentLines y descarta el 100%
 // de las facturas sin que nada lo señale.
 const requiredFieldsByObjectType = {
   invoice: ['DocumentLines'],
+  // Deliveries are read like invoices: the stage sync walks DocumentLines back to the order.
+  delivery: ['DocumentLines'],
 };
 
 function getRequiredFieldsByObjectType(objectType) {

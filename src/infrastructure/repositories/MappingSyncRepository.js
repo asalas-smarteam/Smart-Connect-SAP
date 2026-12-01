@@ -6,7 +6,10 @@ import SapFlavorConfigRepository from '#infrastructure/config/SapFlavorConfigRep
 import OwnerDirectoryRepository from '#infrastructure/database/repositories/OwnerDirectoryRepository.js';
 import { SAP_FLAVORS } from '#domain/sap/sap-flavor.constants.js';
 import { applyDynamicDescription } from '#domain/sync/dynamic-description.service.js';
-import { DEFAULT_INVOICE_MAPPINGS } from '#application/services/defaultClientConfigMappings.service.js';
+import {
+  DEFAULT_DELIVERY_MAPPINGS,
+  DEFAULT_INVOICE_MAPPINGS,
+} from '#application/services/defaultClientConfigMappings.service.js';
 import {
   buildMappedProperties,
   resolveValueByPath,
@@ -32,6 +35,7 @@ const DEFAULT_PRODUCT_MAPPINGS = Object.freeze([
 const DEFAULT_MAPPINGS_BY_OBJECT_TYPE = Object.freeze({
   product: DEFAULT_PRODUCT_MAPPINGS,
   invoice: DEFAULT_INVOICE_MAPPINGS,
+  delivery: DEFAULT_DELIVERY_MAPPINGS,
 });
 
 function resolveTenantModels(tenantContext) {
