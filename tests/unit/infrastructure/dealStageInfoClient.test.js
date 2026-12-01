@@ -30,8 +30,10 @@ describe('dealStageInfo.client', () => {
   });
 
   it('maps stage ids to display order', async () => {
+    // A single pipeline response carries its stages under `stages` (not `results`).
     mockHubspotGet.mockResolvedValue({
-      results: [
+      id: 'p1',
+      stages: [
         { id: 'a', displayOrder: 0 },
         { id: 'b', displayOrder: 1 },
         { id: 'c' },
@@ -45,7 +47,7 @@ describe('dealStageInfo.client', () => {
   });
 
   it('caches per pipeline so a run makes one call per pipeline', async () => {
-    mockHubspotGet.mockResolvedValue({ results: [{ id: 'a', displayOrder: 0 }] });
+    mockHubspotGet.mockResolvedValue({ stages: [{ id: 'a', displayOrder: 0 }] });
     const cache = new Map();
 
     const first = await getPipelineStageOrder('tok', 'p1', cache);

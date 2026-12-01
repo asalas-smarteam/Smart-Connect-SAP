@@ -22,7 +22,9 @@ export async function getPipelineStageOrder(token, pipelineId, cache = new Map()
   const response = await hubspotGet(token, `/crm/v3/pipelines/deals/${pipelineId}`);
 
   const order = {};
-  for (const stage of response?.results ?? []) {
+  // GET /crm/v3/pipelines/deals/{id} returns one pipeline with its `stages`;
+  // `results` only exists on the list endpoint.
+  for (const stage of response?.stages ?? []) {
     if (stage?.id !== undefined && Number.isFinite(stage?.displayOrder)) {
       order[stage.id] = stage.displayOrder;
     }
