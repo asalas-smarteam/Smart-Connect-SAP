@@ -201,6 +201,85 @@ describe('ProcessSapDocumentStage', () => {
     });
   });
 
+  describe('credit notes', () => {
+    // Credit note (14) -> invoice (13) -> delivery (15) -> order (17).
+    const CHAIN = {
+      '13:30': { DocEntry: 30, DocumentLines: [{ BaseType: 15, BaseEntry: 20 }] },
+      '15:20': { DocEntry: 20, DocumentLines: [{ BaseType: 17, BaseEntry: 100 }] },
+    };
+    const fetchChain = () =>
+      jest.fn(async ({ baseType, docEntry }) => CHAIN[`${baseType}:${docEntry}`] ?? null);
+    const creditNoteConfig = {
+      documents: {
+        creditNote: { isRequired: true, stages: { [PIPELINE]: '2' }, numberProperty: 'credit_note_number' },
+      },
+    };
+    const creditNote = {
+      DocNum: 77,
+      CancelStatus: 'csNo',
+      DocumentLines: [{ BaseType: 13, BaseEntry: 30 }],
+    };
+
+    it('walks credit note -> invoice -> delivery -> order and moves the deal', async () => {
+      const { useCase, ports } = build({
+        deals: { 'deal-1': { pipelineId: PIPELINE, stageId: '4' } },
+        config: creditNoteConfig,
+        fetchSapDocument: fetchChain(),
+      });
+      const result = await useCase.execute({ documentType: 'creditNote', document: creditNote });
+
+      expect(result).toMatchObject({ status: 'updated', dealIds: ['deal-1'], unresolved: [] });
+      expect(ports.findOrderLink).toHaveBeenCalledWith({ sapDocEntry: 100 });
+      expect(ports.updateDeal).toHaveBeenCalledWith('deal-1', {
+        properties: { dealstage: '2', credit_note_number: '77' },
+      });
+    });
+
+    it('does not mistake a regular credit note (csNo) for a cancellation document', async () => {
+      const { useCase } = build({ config: creditNoteConfig, fetchSapDocument: fetchChain() });
+      const result = await useCase.execute({ documentType: 'creditNote', document: creditNote });
+
+      expect(result.reason).not.toBe('cancellation_document');
+      expect(result.status).toBe('updated');
+    });
+
+    it('still skips a credit note read with CancelStatus csCancellation', async () => {
+      const { useCase, ports } = build({ config: creditNoteConfig, fetchSapDocument: fetchChain() });
+      const result = await useCase.execute({
+        documentType: 'creditNote',
+        document: { ...creditNote, CancelStatus: 'csCancellation' },
+      });
+
+      expect(result).toMatchObject({ status: 'skipped', reason: 'cancellation_document' });
+      expect(ports.updateDeal).not.toHaveBeenCalled();
+    });
+
+    it('only rewrites the same number when the deal is already in the target stage', async () => {
+      const { useCase, ports } = build({
+        deals: { 'deal-1': { pipelineId: PIPELINE, stageId: '2' } },
+        config: creditNoteConfig,
+        fetchSapDocument: fetchChain(),
+      });
+      const result = await useCase.execute({ documentType: 'creditNote', document: creditNote });
+
+      expect(ports.updateDeal).toHaveBeenCalledWith('deal-1', {
+        properties: { credit_note_number: '77' },
+      });
+      expect(result.results[0].wrote).toEqual({ stage: false, number: true });
+    });
+
+    it('skips a credit note without any base document', async () => {
+      const { useCase, ports } = build({ config: creditNoteConfig, fetchSapDocument: fetchChain() });
+      const result = await useCase.execute({
+        documentType: 'creditNote',
+        document: { DocNum: 5, CancelStatus: 'csNo', DocumentLines: [{ BaseType: -1, BaseEntry: null }] },
+      });
+
+      expect(result).toMatchObject({ status: 'skipped', reason: 'no_order_found' });
+      expect(ports.updateDeal).not.toHaveBeenCalled();
+    });
+  });
+
   it('returns failed with the deals already moved when updateDeal throws on the second deal', async () => {
     const updateDeal = jest
       .fn()

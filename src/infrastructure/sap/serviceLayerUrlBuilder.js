@@ -84,6 +84,9 @@ const requiredFieldsByObjectType = {
   invoice: ['DocumentLines'],
   // Deliveries are read like invoices: the stage sync walks DocumentLines back to the order.
   delivery: ['DocumentLines'],
+  // Credit notes are walked back to the order like invoices. CancelStatus is also required
+  // so the stage sync can tell a regular credit note (csNo) from a cancellation document.
+  creditNote: ['DocumentLines', 'CancelStatus'],
 };
 
 function getRequiredFieldsByObjectType(objectType) {

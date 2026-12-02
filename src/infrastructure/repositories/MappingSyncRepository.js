@@ -36,6 +36,8 @@ const DEFAULT_MAPPINGS_BY_OBJECT_TYPE = Object.freeze({
   product: DEFAULT_PRODUCT_MAPPINGS,
   invoice: DEFAULT_INVOICE_MAPPINGS,
   delivery: DEFAULT_DELIVERY_MAPPINGS,
+  // Credit notes share the invoice-like defaults: only the SAP $select depends on them.
+  creditNote: DEFAULT_INVOICE_MAPPINGS,
 });
 
 function resolveTenantModels(tenantContext) {
