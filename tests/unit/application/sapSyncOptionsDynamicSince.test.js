@@ -18,10 +18,19 @@ describe('buildSapFetchOptions - dynamicSince catch-up', () => {
   const monday0700 = new Date(2026, 11, 7, 7, 0, 0);
   const friday1655 = new Date(2026, 11, 4, 16, 55, 0);
 
-  it('reaches back across a weekend gap, with one interval of overlap', () => {
+  it('reaches back across a weekend gap, with a 30 minute overlap', () => {
     const options = buildSapFetchOptions(documentConfig({ lastRun: friday1655 }), () => monday0700);
 
-    expect(options.dynamicSince).toEqual(new Date(2026, 11, 4, 16, 50, 0));
+    expect(options.dynamicSince).toEqual(new Date(2026, 11, 4, 16, 25, 0));
+  });
+
+  it('uses one interval as the overlap when it is longer than 30 minutes', () => {
+    const options = buildSapFetchOptions(
+      documentConfig({ lastRun: friday1655, intervalMinutes: 60 }),
+      () => monday0700
+    );
+
+    expect(options.dynamicSince).toEqual(new Date(2026, 11, 4, 15, 55, 0));
   });
 
   it('caps the lookback at 7 days', () => {
@@ -36,7 +45,7 @@ describe('buildSapFetchOptions - dynamicSince catch-up', () => {
     const options = buildSapFetchOptions(documentConfig({ lastRun }), () => monday0700);
 
     expect(options.dynamicSince.getTime()).toBeLessThanOrEqual(monday0700.getTime() - 5 * 60000);
-    expect(options.dynamicSince.getTime()).toBe(lastRun.getTime() - 5 * 60000);
+    expect(options.dynamicSince.getTime()).toBe(lastRun.getTime() - 30 * 60000);
   });
 
   it('accepts lastRun as an ISO string', () => {
@@ -45,7 +54,7 @@ describe('buildSapFetchOptions - dynamicSince catch-up', () => {
       () => monday0700
     );
 
-    expect(options.dynamicSince).toEqual(new Date(2026, 11, 4, 16, 50, 0));
+    expect(options.dynamicSince).toEqual(new Date(2026, 11, 4, 16, 25, 0));
   });
 
   it.each([

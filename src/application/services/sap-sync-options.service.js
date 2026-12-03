@@ -27,8 +27,13 @@ function hasDynamicPair(config) {
   return dynamicTypes.has('date') && dynamicTypes.has('time');
 }
 
+// Minimum overlap behind the last successful run. A document can be read before the order link
+// that resolves its deal exists and is then skipped; the overlap gives it more retries.
+const MIN_OVERLAP_MS = 30 * 60 * 1000;
+
 // Lower bound for document tasks (date + time dynamic filters): the last successful run minus
-// one interval of overlap, so documents updated while the task was not running are caught up.
+// an overlap (the larger of one interval and 30 minutes), so documents updated while the task
+// was not running are caught up.
 // Never later than now - interval (the old rolling window) and never older than the max lookback.
 function resolveDynamicSince(config, now, intervalMinutes) {
   if (!hasDynamicPair(config) || !config?.lastRun) {
@@ -43,7 +48,8 @@ function resolveDynamicSince(config, now, intervalMinutes) {
   const intervalMs = intervalMinutes * 60000;
   const lowest = now.getTime() - MAX_LOOKBACK_MS;
   const highest = now.getTime() - intervalMs;
-  const since = Math.min(Math.max(lastRun.getTime() - intervalMs, lowest), highest);
+  const overlapMs = Math.max(intervalMs, MIN_OVERLAP_MS);
+  const since = Math.min(Math.max(lastRun.getTime() - overlapMs, lowest), highest);
 
   return new Date(since);
 }

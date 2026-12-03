@@ -8,7 +8,7 @@ The dynamic filters are `UpdateDate ge <today 00:00>` and `UpdateTime ge <now - 
 Also the two filters are ANDed independently, so across midnight a document updated at 07:10 the next day fails `UpdateTime ge '17:00:00'`.
 
 ## Scope
-- `buildSapFetchOptions` computes a `dynamicSince` lower bound from `config.lastRun` (last successful run) minus one interval of overlap, never later than `now - interval`, never older than a max lookback (7 days). No valid lastRun -> current behavior.
+- `buildSapFetchOptions` computes a `dynamicSince` lower bound from `config.lastRun` (last successful run) minus a 30 minute minimum overlap, never later than `now - interval`, never older than a max lookback (7 days). No valid lastRun -> current behavior.
 - Only for INCREMENTAL configs that have dynamic filters with dynamicType `date` and `time` (the document tasks). Other incrementals (company, contact, product) are unchanged.
 - Service Layer URL builder: when `dynamicSince` is present and both date and time dynamic filters exist, emit `(UpdateDate gt D or (UpdateDate eq D and UpdateTime ge 'T'))` instead of the two independent conditions.
 - Out of scope: S/4 builder, FULL mode, other object types, timezone handling (keep container local clock as today).
