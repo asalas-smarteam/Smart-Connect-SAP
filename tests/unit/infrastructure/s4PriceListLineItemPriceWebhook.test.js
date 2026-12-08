@@ -302,6 +302,64 @@ describe('S4PriceListLineItemPriceWebhookService.preparePayload', () => {
     );
   });
 
+  it('con company sin idsap NO falla: manda customer null y la marca de cliente sin idsap', async () => {
+    const { service } = buildService({ company: { id: '900', properties: {} } });
+    const tenantModels = buildTenantModels();
+
+    const result = await service.preparePayload(ASSOCIATION_EVENT, {
+      tenantModels,
+      tenant: {},
+      tenantKey: 'a-tenant',
+    });
+
+    expect(result.skip).toBe(false);
+    expect(result.payload).toEqual(expect.objectContaining({
+      dealId: '77',
+      customer: null,
+      customerWithoutIdsap: true,
+      salesOrganization: 'MQGT',
+      distributionChannel: '01',
+    }));
+    expect(result.meta.customer).toBeNull();
+    expect(tenantModels.LineItemPriceWebhookEvent.updateOne).not.toHaveBeenCalled();
+  });
+
+  it('con solo un contacto sin idsap tampoco falla', async () => {
+    const { service } = buildService({
+      deal: {
+        id: '77',
+        properties: { sales_organization: 'mqgt', distribution_channel: '01' },
+        associations: {
+          contacts: { results: [{ id: '500' }] },
+          'line items': { results: [{ id: '1' }] },
+        },
+      },
+      company: { id: '500', properties: {} },
+    });
+
+    const result = await service.preparePayload(ASSOCIATION_EVENT, {
+      tenantModels: buildTenantModels(),
+      tenant: {},
+      tenantKey: 'a-tenant',
+    });
+
+    expect(result.payload.customer).toBeNull();
+    expect(result.payload.customerWithoutIdsap).toBe(true);
+  });
+
+  it('con idsap NO marca customerWithoutIdsap', async () => {
+    const { service } = buildService();
+
+    const result = await service.preparePayload(ASSOCIATION_EVENT, {
+      tenantModels: buildTenantModels(),
+      tenant: {},
+      tenantKey: 'a-tenant',
+    });
+
+    expect(result.payload.customer).toBe('105049');
+    expect(result.payload.customerWithoutIdsap).toBeUndefined();
+  });
+
   it('falla cuando el deal no tiene líneas legibles y adjunta los fallos', async () => {
     const { service } = buildService({
       lineItems: { lineItems: [], failures: [{ id: '1', stage: 'hubspot_read', reason: 'boom' }] },

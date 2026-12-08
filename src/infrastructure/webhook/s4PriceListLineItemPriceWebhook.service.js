@@ -234,13 +234,16 @@ export class S4PriceListLineItemPriceWebhookService {
       const dealCurrency = toNonEmptyString(
         deal?.properties?.[DEAL_CURRENCY_PROPERTY]
       )?.toUpperCase() ?? null;
-      // El cliente se resuelve ANTES de tocar las líneas: sin cliente no hay lista de precios
-      // que aplicar y el evento se rechaza sin importar el estado de las líneas.
-      const customer = await this.resolveCustomer(token, deal);
-
-      if (!customer) {
+      // El cliente se resuelve ANTES de tocar las líneas. Se exige una company o un contacto
+      // asociados: sin ninguno no hay a quién cotizar y el evento se rechaza sin importar el
+      // estado de las líneas. Con company/contacto pero SIN idsap (cliente nuevo, que se crea en
+      // SAP recién al enviar la cotización) el evento sigue: el caso de uso valoriza con la lista
+      // por defecto del área de ventas, igual que B1 con su `fallbackPriceList`.
+      if (!this.hasCustomerAssociation(deal)) {
         throw new Error('Deal has no associated SAP customer (idsap on company or contact)');
       }
+
+      const customer = await this.resolveCustomer(token, deal);
 
       const lineItemIds = extractLineItemAssociationIds(deal);
 
@@ -262,6 +265,10 @@ export class S4PriceListLineItemPriceWebhookService {
         payload: {
           dealId,
           customer,
+          // La marca viaja explícita en vez de inferirse de `customer` vacío: así un customer
+          // faltante por un bug sigue fallando en el caso de uso en lugar de valorizarse con el
+          // default sin que nadie lo note.
+          ...(customer ? {} : { customerWithoutIdsap: true }),
           salesOrganization,
           distributionChannel,
           dealCurrency,
@@ -305,6 +312,11 @@ export class S4PriceListLineItemPriceWebhookService {
     });
 
     return extractAssociationIds(lineItem, 'deals')[0] ?? null;
+  }
+
+  hasCustomerAssociation(deal) {
+    return extractAssociationIds(deal, 'companies').length > 0
+      || extractAssociationIds(deal, 'contacts').length > 0;
   }
 
   async resolveCustomer(token, deal) {
