@@ -222,6 +222,10 @@ export class SyncS4LineItemPricesByPriceList {
   async execute(payload, { tenantModels, tenant, tenantKey }) {
     const dealId = toNonEmptyString(payload?.dealId);
     const customer = toNonEmptyString(payload?.customer);
+    // Negocio con company/contacto asociados pero sin idsap (cliente nuevo): se valoriza con la
+    // lista por defecto del área, sin consultar el maestro de clientes de SAP. Exige la marca
+    // explícita del webhook; un `customer` vacío sin ella sigue siendo un error.
+    const isNewCustomer = !customer && payload?.customerWithoutIdsap === true;
     const salesOrganization = toNonEmptyString(payload?.salesOrganization)?.toUpperCase() ?? null;
     // Sin `toUpperCase`: SAP devuelve el canal como '01' y así entra al $filter y a la clave del
     // mapa de listas por defecto.
@@ -245,6 +249,7 @@ export class SyncS4LineItemPricesByPriceList {
     let priceListClient = null;
     let noteContext = {
       customer,
+      newCustomer: isNewCustomer,
       salesArea: null,
       priceListType: null,
       reasonCode: null,
@@ -256,7 +261,7 @@ export class SyncS4LineItemPricesByPriceList {
         throw new Error('dealId is required');
       }
 
-      if (!customer) {
+      if (!customer && !isNewCustomer) {
         throw new Error('customer is required');
       }
 
@@ -321,23 +326,33 @@ export class SyncS4LineItemPricesByPriceList {
         tenantKey,
       };
       priceListClient = this.createPriceListClient({ sapConfig });
-      const salesAreaRows = await callRecorder.record(
-        {
-          target: 'sap',
-          method: 'GET',
-          path: '/API_BUSINESS_PARTNER/A_CustomerSalesArea',
-          params: { customer, salesOrganization, distributionChannel },
-        },
-        () => priceListClient.fetchCustomerSalesAreas(customer, {
-          salesOrganization,
-          distributionChannel,
-        })
-      );
-      const salesAreaRow = chooseSalesAreaRow(
-        Array.isArray(salesAreaRows) ? salesAreaRows : [],
-        { customer, salesOrganization, distributionChannel }
-      );
-      const salesArea = toSalesArea(salesAreaRow);
+      // Cliente nuevo: no hay fila de área de ventas que consultar. La organización y el canal los
+      // declara el negocio y alcanzan para filtrar las condiciones (S4PriceListClient sólo usa
+      // esos dos campos); la división no entra al filtro, así que va en null en vez de inventarla.
+      let salesAreaRow = null;
+
+      if (!isNewCustomer) {
+        const salesAreaRows = await callRecorder.record(
+          {
+            target: 'sap',
+            method: 'GET',
+            path: '/API_BUSINESS_PARTNER/A_CustomerSalesArea',
+            params: { customer, salesOrganization, distributionChannel },
+          },
+          () => priceListClient.fetchCustomerSalesAreas(customer, {
+            salesOrganization,
+            distributionChannel,
+          })
+        );
+        salesAreaRow = chooseSalesAreaRow(
+          Array.isArray(salesAreaRows) ? salesAreaRows : [],
+          { customer, salesOrganization, distributionChannel }
+        );
+      }
+
+      const salesArea = isNewCustomer
+        ? { salesOrganization, distributionChannel, division: null }
+        : toSalesArea(salesAreaRow);
       // Vacío es un dato, no un error: 391 clientes del sistema no tienen lista asignada.
       //
       // Se guardan SEPARADAS la lista del cliente y la efectiva: al dominio se le pasa la del

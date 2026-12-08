@@ -591,6 +591,111 @@ describe('SyncS4LineItemPricesByPriceList', () => {
     }));
   });
 
+  describe('cliente sin idsap (lista por defecto)', () => {
+    const NEW_CUSTOMER_PAYLOAD = {
+      dealId: '77',
+      customer: null,
+      customerWithoutIdsap: true,
+      salesOrganization: 'FQCR',
+      distributionChannel: '01',
+      lineItems: [{ id: '1', itemCode: '80000017', quantity: 2 }],
+    };
+    const NEW_CUSTOMER_CONFIG = {
+      conditionType: 'ZPR0',
+      defaultPriceListType: 'ZA',
+      defaultPriceListBySalesArea: { 'FQCR/01': 'ZD' },
+      priceListProperty: 'lista_de_precios_sap',
+      currencyProperty: 'moneda_precio_sap',
+      priceSourceProperty: 'origen_precio_sap',
+    };
+    const NEW_CUSTOMER_CANDIDATES = {
+      80000017: [
+        { ...CANDIDATES_80000017[0], conditionRecord: 'ZA-1', priceListType: 'ZA', conditionRateValue: 9.99 },
+        { ...CANDIDATES_80000017[0], conditionRecord: 'ZD-1', priceListType: 'ZD', conditionRateValue: 2.05 },
+      ],
+    };
+
+    it('valoriza con la lista por defecto del área, sin consultar las áreas del cliente', async () => {
+      const { useCase, priceListClient, hubspotPriceClient } = buildDeps({
+        config: NEW_CUSTOMER_CONFIG,
+        candidatesByMaterial: NEW_CUSTOMER_CANDIDATES,
+      });
+
+      const result = await useCase.execute(NEW_CUSTOMER_PAYLOAD, CONTEXT);
+
+      expect(priceListClient.fetchCustomerSalesAreas).not.toHaveBeenCalled();
+      expect(priceListClient.fetchConditionCandidates).toHaveBeenCalledWith(expect.objectContaining({
+        salesArea: { salesOrganization: 'FQCR', distributionChannel: '01', division: null },
+      }));
+      expect(result.data.priceListType).toBe('ZD');
+      expect(result.data.lineItems[0]).toEqual(expect.objectContaining({
+        Price: 2.05,
+        lineTotal: 4.1,
+        priceSource: 'defaultPriceList',
+      }));
+      expect(hubspotPriceClient.updateDealAmount).toHaveBeenCalledWith(
+        expect.objectContaining({ dealId: '77', totalAmount: 4.1 })
+      );
+    });
+
+    it('cae al defaultPriceListType global si el área no está en el mapa', async () => {
+      const { useCase } = buildDeps({
+        config: { ...NEW_CUSTOMER_CONFIG, defaultPriceListBySalesArea: {} },
+        candidatesByMaterial: NEW_CUSTOMER_CANDIDATES,
+      });
+
+      const result = await useCase.execute(NEW_CUSTOMER_PAYLOAD, CONTEXT);
+
+      expect(result.data.priceListType).toBe('ZA');
+      expect(result.data.lineItems[0].Price).toBe(9.99);
+    });
+
+    it('deja nota aunque todo se valorice, diciendo que es la lista por defecto de un cliente nuevo', async () => {
+      const { useCase, notifyLineItemPriceOutcome } = buildDeps({
+        config: NEW_CUSTOMER_CONFIG,
+        candidatesByMaterial: NEW_CUSTOMER_CANDIDATES,
+      });
+
+      await useCase.execute(NEW_CUSTOMER_PAYLOAD, CONTEXT);
+
+      expect(notifyLineItemPriceOutcome).toHaveBeenCalledWith(expect.objectContaining({
+        dealId: '77',
+        body: expect.stringContaining('cliente nuevo'),
+      }));
+      expect(notifyLineItemPriceOutcome.mock.calls[0][0].body).toContain('ZD');
+    });
+
+    it('sin la marca, un customer vacío sigue fallando', async () => {
+      const { useCase, priceListClient } = buildDeps();
+
+      await expect(useCase.execute(
+        { ...NEW_CUSTOMER_PAYLOAD, customerWithoutIdsap: undefined },
+        CONTEXT
+      )).rejects.toThrow('customer is required');
+      expect(priceListClient.fetchCustomerSalesAreas).not.toHaveBeenCalled();
+    });
+
+    it('con la marca pero sin organización o canal falla igual por área faltante', async () => {
+      const { useCase } = buildDeps({ config: NEW_CUSTOMER_CONFIG });
+
+      await expect(useCase.execute(
+        { ...NEW_CUSTOMER_PAYLOAD, distributionChannel: null },
+        CONTEXT
+      )).rejects.toThrow('no sales organization or distribution channel');
+    });
+
+    it('con un cliente con idsap la nota sigue siendo null si todo se valorizó', async () => {
+      const { useCase, notifyLineItemPriceOutcome } = buildDeps();
+
+      await useCase.execute(
+        { dealId: '77', customer: '105049', salesOrganization: 'FQCR', distributionChannel: '01', lineItems: [{ id: '1', itemCode: '80000017', quantity: 1 }] },
+        CONTEXT
+      );
+
+      expect(notifyLineItemPriceOutcome).toHaveBeenCalledWith(expect.objectContaining({ body: null }));
+    });
+  });
+
   it('exige notifyLineItemPriceOutcome en el constructor', () => {
     expect(() => new SyncS4LineItemPricesByPriceList({ dateProvider: () => new Date() }))
       .toThrow('notifyLineItemPriceOutcome is required');
