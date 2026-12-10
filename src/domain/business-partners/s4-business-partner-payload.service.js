@@ -63,6 +63,30 @@ function assertSalesAreaIsComplete(salesArea) {
   );
 }
 
+// The per-channel overlay is the policy for a distribution channel (grouping, reconciliation
+// account, assignment group), so it wins over HubSpot-mapped values and over `defaults`. A
+// channel missing from a non-empty table keeps today's payload and warns; a tenant with no
+// table at all is simply not using this feature, so it stays silent.
+function resolveChannelOverlay(creationConfig, channel, logger) {
+  const table = creationConfig?.byDistributionChannel;
+
+  if (!hasEntries(table)) {
+    return {};
+  }
+
+  const overlay = Object.hasOwn(table, channel) ? table[channel] : null;
+
+  if (!overlay) {
+    logger?.warn?.({
+      msg: 'Canal de distribucion sin fila en byDistributionChannel: se crea el cliente solo con los defaults',
+      distributionChannel: channel,
+    });
+    return {};
+  }
+
+  return overlay;
+}
+
 export function buildS4BusinessPartnerCreatePayload({
   mappedCompany,
   creationConfig,
@@ -74,6 +98,7 @@ export function buildS4BusinessPartnerCreatePayload({
 
   const isPerson = category === 'person';
   const defaults = (isPerson ? creationConfig?.personDefaults : null) ?? creationConfig?.defaults ?? {};
+  const channelOverlay = resolveChannelOverlay(creationConfig, salesArea.distributionChannel, logger);
   const expanded = expandS4ODataKeys(mappedCompany || {}, { logger });
 
   const { [READ_ONLY_NAME_FIELD]: readOnlyName, to_Customer: mappedCustomer, ...rest } = expanded;
@@ -92,6 +117,7 @@ export function buildS4BusinessPartnerCreatePayload({
     payload = {
       ...personRest,
       ...defaults.BusinessPartner,
+      ...channelOverlay.BusinessPartner,
       BusinessPartnerCategory: PERSON_CATEGORY,
       ...(firstName ? { FirstName: firstName } : {}),
       ...(lastName ? { LastName: lastName } : {}),
@@ -116,6 +142,7 @@ export function buildS4BusinessPartnerCreatePayload({
     payload = {
       ...rest,
       ...defaults.BusinessPartner,
+      ...channelOverlay.BusinessPartner,
       [WRITABLE_NAME_FIELD]: name,
     };
   }
@@ -128,10 +155,20 @@ export function buildS4BusinessPartnerCreatePayload({
   const customer = {
     ...(mappedCustomer && typeof mappedCustomer === 'object' ? mappedCustomer : {}),
     ...defaults.Customer,
+    ...channelOverlay.Customer,
   };
 
   if (hasEntries(defaults.CustomerCompany)) {
     customer.to_CustomerCompany = [{ ...defaults.CustomerCompany }];
+  }
+
+  // Unlike `defaults.CustomerCompany` (which replaces the entry), the channel overlay is MERGED
+  // into the entry that carries the mapped CompanyCode, so that code is never lost.
+  if (hasEntries(channelOverlay.CustomerCompany)) {
+    const entries = Array.isArray(customer.to_CustomerCompany) && customer.to_CustomerCompany.length > 0
+      ? customer.to_CustomerCompany
+      : [{}];
+    customer.to_CustomerCompany = entries.map((entry) => ({ ...entry, ...channelOverlay.CustomerCompany }));
   }
 
   // Tres fuentes, de menor a mayor precedencia: el default de la config (relleno), lo mapeado
@@ -148,6 +185,7 @@ export function buildS4BusinessPartnerCreatePayload({
   customer.to_CustomerSalesArea = [{
     ...defaults.CustomerSalesArea,
     ...(mappedSalesArea && typeof mappedSalesArea === 'object' ? mappedSalesArea : {}),
+    ...channelOverlay.CustomerSalesArea,
     SalesOrganization: salesArea?.salesOrganization,
     DistributionChannel: salesArea?.distributionChannel,
     Division: salesArea?.division,

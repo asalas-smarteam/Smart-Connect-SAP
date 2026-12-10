@@ -52,6 +52,20 @@ function resolvePersonDefaults(rawPersonDefaults, companyDefaults) {
   return resolved;
 }
 
+// Per-channel overlay: same sub-keys as `defaults`, keyed by distribution channel. Entries that
+// are not plain objects are dropped, so a malformed table degrades to "no overlay".
+function normalizeChannelOverlays(rawByChannel) {
+  const overlays = {};
+
+  for (const [channel, rawOverlay] of Object.entries(toPlainObject(rawByChannel))) {
+    if (rawOverlay && typeof rawOverlay === 'object' && !Array.isArray(rawOverlay)) {
+      overlays[channel] = normalizeCreationDefaults(rawOverlay);
+    }
+  }
+
+  return overlays;
+}
+
 export function buildS4SalesDocumentDefaults() {
   return {
     quotationType: null,
@@ -80,6 +94,7 @@ export function buildS4BusinessPartnerCreationDefaults() {
       CustomerCompany: {},
       CustomerSalesArea: {},
     },
+    byDistributionChannel: {},
   };
 }
 
@@ -124,6 +139,7 @@ export class S4SalesDocumentConfigRepository {
         findFallbackField: toNonEmptyString(raw.findFallbackField),
         defaults,
         personDefaults: resolvePersonDefaults(toPlainObject(raw.personDefaults), defaults),
+        byDistributionChannel: normalizeChannelOverlays(raw.byDistributionChannel),
       };
     } catch (error) {
       console.error('s4BusinessPartnerCreation config read error:', error);
