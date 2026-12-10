@@ -99,6 +99,7 @@ describe('S4SalesDocumentConfigRepository', () => {
         CustomerCompany: { CompanyCode: '1000', ReconciliationAccount: '0012100000' },
         CustomerSalesArea: { Currency: 'GTQ', PriceListType: 'ZC' },
       },
+      byDistributionChannel: {},
     });
   });
 
@@ -166,6 +167,7 @@ describe('S4SalesDocumentConfigRepository', () => {
         CustomerCompany: {},
         CustomerSalesArea: {},
       },
+      byDistributionChannel: {},
     });
   });
 
@@ -211,6 +213,57 @@ describe('S4SalesDocumentConfigRepository', () => {
         CustomerCompany: {},
         CustomerSalesArea: {},
       },
+      byDistributionChannel: {},
+    });
+  });
+
+  describe('byDistributionChannel', () => {
+    const readConfig = (value) => repository.getBusinessPartnerCreationConfig({
+      tenantModels: buildTenantModels({ [S4_BUSINESS_PARTNER_CREATION_CONFIG_KEY]: { value } }),
+    });
+
+    it('normalizes each channel overlay with the same sub-keys as defaults', async () => {
+      const config = await readConfig({
+        byDistributionChannel: {
+          '01': {
+            BusinessPartner: { BusinessPartnerGrouping: 'ZC01' },
+            CustomerCompany: { ReconciliationAccount: '12100001' },
+            CustomerSalesArea: { CustomerAccountAssignmentGroup: '01' },
+          },
+          '02': { BusinessPartner: { BusinessPartnerGrouping: 'ZC02' } },
+        },
+      });
+
+      expect(config.byDistributionChannel).toEqual({
+        '01': {
+          BusinessPartner: { BusinessPartnerGrouping: 'ZC01' },
+          BusinessPartnerRole: [],
+          Customer: {},
+          CustomerCompany: { ReconciliationAccount: '12100001' },
+          CustomerSalesArea: { CustomerAccountAssignmentGroup: '01' },
+        },
+        '02': {
+          BusinessPartner: { BusinessPartnerGrouping: 'ZC02' },
+          BusinessPartnerRole: [],
+          Customer: {},
+          CustomerCompany: {},
+          CustomerSalesArea: {},
+        },
+      });
+    });
+
+    it('treats an absent or malformed table as empty', async () => {
+      await expect(readConfig({ defaults: {} })).resolves.toHaveProperty('byDistributionChannel', {});
+      await expect(readConfig({ byDistributionChannel: 'oops' })).resolves.toHaveProperty('byDistributionChannel', {});
+      await expect(readConfig({ byDistributionChannel: ['01'] })).resolves.toHaveProperty('byDistributionChannel', {});
+    });
+
+    it('drops channels whose overlay is not a plain object', async () => {
+      const config = await readConfig({
+        byDistributionChannel: { '01': 'ZC01', '02': null, '03': { BusinessPartner: { BusinessPartnerGrouping: 'ZC03' } } },
+      });
+
+      expect(Object.keys(config.byDistributionChannel)).toEqual(['03']);
     });
   });
 });
