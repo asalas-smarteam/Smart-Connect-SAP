@@ -40,7 +40,7 @@ extending an existing BP to another company code, the second channel field in Hu
 - Read-only against SAP and Mongo. The Mongo config change is handed to the user as text, never applied.
 - No tenant or client names in commits, PR text or code comments (use "a tenant"). Conventional commits,
   no AI attribution. PR targets `main`.
-- Do not touch B1 or AMC code paths.
+- Do not touch the B1 code paths or the code of other tenants.
 
 ## Tasks
 
