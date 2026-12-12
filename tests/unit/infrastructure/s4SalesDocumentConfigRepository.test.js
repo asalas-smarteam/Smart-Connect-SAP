@@ -100,6 +100,7 @@ describe('S4SalesDocumentConfigRepository', () => {
         CustomerSalesArea: { Currency: 'GTQ', PriceListType: 'ZC' },
       },
       byDistributionChannel: {},
+      bySalesOrganization: {},
     });
   });
 
@@ -168,6 +169,7 @@ describe('S4SalesDocumentConfigRepository', () => {
         CustomerSalesArea: {},
       },
       byDistributionChannel: {},
+      bySalesOrganization: {},
     });
   });
 
@@ -214,6 +216,7 @@ describe('S4SalesDocumentConfigRepository', () => {
         CustomerSalesArea: {},
       },
       byDistributionChannel: {},
+      bySalesOrganization: {},
     });
   });
 
@@ -264,6 +267,44 @@ describe('S4SalesDocumentConfigRepository', () => {
       });
 
       expect(Object.keys(config.byDistributionChannel)).toEqual(['03']);
+    });
+  });
+
+  describe('bySalesOrganization', () => {
+    const readConfig = (value) => repository.getBusinessPartnerCreationConfig({
+      tenantModels: buildTenantModels({ [S4_BUSINESS_PARTNER_CREATION_CONFIG_KEY]: { value } }),
+    });
+
+    it('normalizes each organization overlay with the same sub-keys as defaults', async () => {
+      const config = await readConfig({
+        bySalesOrganization: {
+          ORGA: { CustomerSalesArea: { SalesOffice: 'OFA1' } },
+        },
+      });
+
+      expect(config.bySalesOrganization).toEqual({
+        ORGA: {
+          BusinessPartner: {},
+          BusinessPartnerRole: [],
+          Customer: {},
+          CustomerCompany: {},
+          CustomerSalesArea: { SalesOffice: 'OFA1' },
+        },
+      });
+    });
+
+    it('treats an absent or malformed table as empty', async () => {
+      await expect(readConfig({ defaults: {} })).resolves.toHaveProperty('bySalesOrganization', {});
+      await expect(readConfig({ bySalesOrganization: 'oops' })).resolves.toHaveProperty('bySalesOrganization', {});
+      await expect(readConfig({ bySalesOrganization: ['ORGA'] })).resolves.toHaveProperty('bySalesOrganization', {});
+    });
+
+    it('drops organizations whose overlay is not a plain object', async () => {
+      const config = await readConfig({
+        bySalesOrganization: { ORGA: 'x', ORGB: null, ORGC: { Customer: { CustomerAccountGroup: 'G' } } },
+      });
+
+      expect(Object.keys(config.bySalesOrganization)).toEqual(['ORGC']);
     });
   });
 });

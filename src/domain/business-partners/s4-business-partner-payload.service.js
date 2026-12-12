@@ -87,6 +87,51 @@ function resolveChannelOverlay(creationConfig, channel, logger) {
   return overlay;
 }
 
+// Unlike the channel table, a non-empty sales-organization table that lacks the deal's
+// organization fails: its rows carry country-dependent data (sales office, plant, company code,
+// tax country), and guessing a default country would create the partner in the wrong one.
+function resolveSalesOrganizationOverlay(creationConfig, salesOrganization) {
+  const table = creationConfig?.bySalesOrganization;
+
+  if (!hasEntries(table)) {
+    return {};
+  }
+
+  if (!Object.hasOwn(table, salesOrganization)) {
+    throw new PermanentWebhookError(
+      `La organización de ventas ${salesOrganization} no tiene fila en bySalesOrganization de la configuración s4BusinessPartnerCreation: no se puede crear el cliente en S/4 sin los datos de su país`
+    );
+  }
+
+  return table[salesOrganization] ?? {};
+}
+
+// `to_SalesAreaTax` is an array, so a plain spread would let a later layer drop the entries of an
+// earlier one (the org overlay carries the country, the channel overlay the classification).
+// Entries are merged per CustomerTaxCategory, later layer wins per field.
+function mergeSalesAreaTax(...layers) {
+  const merged = [];
+
+  for (const layer of layers) {
+    if (!Array.isArray(layer)) {
+      continue;
+    }
+
+    for (const entry of layer) {
+      const category = entry?.CustomerTaxCategory;
+      const index = category === undefined ? -1 : merged.findIndex((item) => item.CustomerTaxCategory === category);
+
+      if (index === -1) {
+        merged.push({ ...entry });
+      } else {
+        merged[index] = { ...merged[index], ...entry };
+      }
+    }
+  }
+
+  return merged;
+}
+
 export function buildS4BusinessPartnerCreatePayload({
   mappedCompany,
   creationConfig,
@@ -98,6 +143,7 @@ export function buildS4BusinessPartnerCreatePayload({
 
   const isPerson = category === 'person';
   const defaults = (isPerson ? creationConfig?.personDefaults : null) ?? creationConfig?.defaults ?? {};
+  const orgOverlay = resolveSalesOrganizationOverlay(creationConfig, salesArea.salesOrganization);
   const channelOverlay = resolveChannelOverlay(creationConfig, salesArea.distributionChannel, logger);
   const expanded = expandS4ODataKeys(mappedCompany || {}, { logger });
 
@@ -117,6 +163,7 @@ export function buildS4BusinessPartnerCreatePayload({
     payload = {
       ...personRest,
       ...defaults.BusinessPartner,
+      ...orgOverlay.BusinessPartner,
       ...channelOverlay.BusinessPartner,
       BusinessPartnerCategory: PERSON_CATEGORY,
       ...(firstName ? { FirstName: firstName } : {}),
@@ -142,6 +189,7 @@ export function buildS4BusinessPartnerCreatePayload({
     payload = {
       ...rest,
       ...defaults.BusinessPartner,
+      ...orgOverlay.BusinessPartner,
       ...channelOverlay.BusinessPartner,
       [WRITABLE_NAME_FIELD]: name,
     };
@@ -155,6 +203,7 @@ export function buildS4BusinessPartnerCreatePayload({
   const customer = {
     ...(mappedCustomer && typeof mappedCustomer === 'object' ? mappedCustomer : {}),
     ...defaults.Customer,
+    ...orgOverlay.Customer,
     ...channelOverlay.Customer,
   };
 
@@ -162,13 +211,15 @@ export function buildS4BusinessPartnerCreatePayload({
     customer.to_CustomerCompany = [{ ...defaults.CustomerCompany }];
   }
 
-  // Unlike `defaults.CustomerCompany` (which replaces the entry), the channel overlay is MERGED
+  // Unlike `defaults.CustomerCompany` (which replaces the entry), the overlays are MERGED
   // into the entry that carries the mapped CompanyCode, so that code is never lost.
-  if (hasEntries(channelOverlay.CustomerCompany)) {
-    const entries = Array.isArray(customer.to_CustomerCompany) && customer.to_CustomerCompany.length > 0
-      ? customer.to_CustomerCompany
-      : [{}];
-    customer.to_CustomerCompany = entries.map((entry) => ({ ...entry, ...channelOverlay.CustomerCompany }));
+  for (const overlay of [orgOverlay, channelOverlay]) {
+    if (hasEntries(overlay.CustomerCompany)) {
+      const entries = Array.isArray(customer.to_CustomerCompany) && customer.to_CustomerCompany.length > 0
+        ? customer.to_CustomerCompany
+        : [{}];
+      customer.to_CustomerCompany = entries.map((entry) => ({ ...entry, ...overlay.CustomerCompany }));
+    }
   }
 
   // Tres fuentes, de menor a mayor precedencia: el default de la config (relleno), lo mapeado
@@ -182,10 +233,24 @@ export function buildS4BusinessPartnerCreatePayload({
     ? mappedCustomer.to_CustomerSalesArea[0]
     : null;
 
+  const mappedSalesAreaFields = mappedSalesArea && typeof mappedSalesArea === 'object' ? mappedSalesArea : {};
+  const taxLayers = [
+    defaults.CustomerSalesArea,
+    mappedSalesAreaFields,
+    orgOverlay.CustomerSalesArea,
+    channelOverlay.CustomerSalesArea,
+  ].map((layer) => layer?.to_SalesAreaTax);
+
   customer.to_CustomerSalesArea = [{
     ...defaults.CustomerSalesArea,
-    ...(mappedSalesArea && typeof mappedSalesArea === 'object' ? mappedSalesArea : {}),
+    ...mappedSalesAreaFields,
+    ...orgOverlay.CustomerSalesArea,
     ...channelOverlay.CustomerSalesArea,
+    // Only a tenant whose org row carries taxes opts in to the per-category merge; everyone else
+    // keeps the plain spread above, where the last layer replaces the whole array.
+    ...(Array.isArray(orgOverlay.CustomerSalesArea?.to_SalesAreaTax)
+      ? { to_SalesAreaTax: mergeSalesAreaTax(...taxLayers) }
+      : {}),
     SalesOrganization: salesArea?.salesOrganization,
     DistributionChannel: salesArea?.distributionChannel,
     Division: salesArea?.division,
