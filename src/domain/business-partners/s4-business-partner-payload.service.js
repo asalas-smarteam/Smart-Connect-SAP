@@ -246,7 +246,11 @@ export function buildS4BusinessPartnerCreatePayload({
     ...mappedSalesAreaFields,
     ...orgOverlay.CustomerSalesArea,
     ...channelOverlay.CustomerSalesArea,
-    ...(taxLayers.some(Array.isArray) ? { to_SalesAreaTax: mergeSalesAreaTax(...taxLayers) } : {}),
+    // Only a tenant whose org row carries taxes opts in to the per-category merge; everyone else
+    // keeps the plain spread above, where the last layer replaces the whole array.
+    ...(Array.isArray(orgOverlay.CustomerSalesArea?.to_SalesAreaTax)
+      ? { to_SalesAreaTax: mergeSalesAreaTax(...taxLayers) }
+      : {}),
     SalesOrganization: salesArea?.salesOrganization,
     DistributionChannel: salesArea?.distributionChannel,
     Division: salesArea?.division,

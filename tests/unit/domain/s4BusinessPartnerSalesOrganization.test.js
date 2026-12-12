@@ -44,6 +44,31 @@ const build = (org, { creationConfig = CONFIG, mapped = {}, ...extra } = {}) =>
     ...extra,
   });
 
+describe('tenants without a sales organization table', () => {
+  it('keeps the channel overlay replacing the whole tax array, as before the org overlay existed', () => {
+    const creationConfig = {
+      defaults: {
+        CustomerSalesArea: {
+          to_SalesAreaTax: [{ DepartureCountry: 'AA', CustomerTaxCategory: 'TAX1', CustomerTaxClassification: '1' }],
+        },
+      },
+      byDistributionChannel: {
+        '01': {
+          CustomerSalesArea: {
+            to_SalesAreaTax: [{ DepartureCountry: 'AA', CustomerTaxCategory: 'TAX2', CustomerTaxClassification: '0' }],
+          },
+        },
+      },
+    };
+
+    const payload = build('ORGA', { creationConfig });
+
+    expect(payload.to_Customer.to_CustomerSalesArea[0].to_SalesAreaTax).toEqual([
+      { DepartureCountry: 'AA', CustomerTaxCategory: 'TAX2', CustomerTaxClassification: '0' },
+    ]);
+  });
+});
+
 describe('sales organization overlay', () => {
   it('fills sales office, supplying plant and company code from the org row', () => {
     const payload = build('ORGA');
