@@ -1,6 +1,7 @@
 import hubspotAuthService from '../hubspot/hubspotAuthService.js';
 import tenantConfigurationService from '../config/tenantConfiguration.service.js';
 import logger from '../logger/logger.js';
+import SelectedWarehouseStockConfigRepository from '../config/SelectedWarehouseStockConfigRepository.js';
 import lineItemPriceWebhookService from './lineItemPriceWebhook.service.js';
 import {
   assertRequiredWebhookField,
@@ -75,6 +76,7 @@ export class S4PriceListLineItemPriceWebhookService {
     resolveHubspotCredentials = defaultResolveHubspotCredentials,
     fetchHubspotObject = defaultFetchHubspotObject,
     readLineItems = defaultReadLineItems,
+    selectedWarehouseConfigRepository = new SelectedWarehouseStockConfigRepository(),
     log = logger,
   } = {}) {
     this.hubspotAuth = hubspotAuth;
@@ -82,6 +84,7 @@ export class S4PriceListLineItemPriceWebhookService {
     this.resolveHubspotCredentials = resolveHubspotCredentials;
     this.fetchHubspotObject = fetchHubspotObject;
     this.readLineItems = readLineItems;
+    this.selectedWarehouseConfigRepository = selectedWarehouseConfigRepository;
     this.log = log;
   }
 
@@ -251,7 +254,15 @@ export class S4PriceListLineItemPriceWebhookService {
         throw new Error('Deal has no associated line items');
       }
 
-      const { lineItems, failures } = await this.readLineItems({ token, lineItemIds });
+      // Only when the selected-warehouse feature is active is its property requested from
+      // HubSpot and forwarded; otherwise the reads and the payload stay exactly as they were.
+      const selectedWarehouseConfig = await this.readSelectedWarehouseConfig(tenantModels);
+      const selectedWarehouseProperty = selectedWarehouseConfig?.selectedWarehouseProperty ?? null;
+      const { lineItems, failures } = await this.readLineItems({
+        token,
+        lineItemIds,
+        ...(selectedWarehouseProperty ? { extraProperties: [selectedWarehouseProperty] } : {}),
+      });
 
       if (lineItems.length === 0) {
         // Los fallos van PEGADOS al error: son los que llevan endpoint y status de cada 404.
@@ -276,6 +287,7 @@ export class S4PriceListLineItemPriceWebhookService {
             id: lineItem.id,
             itemCode: lineItem.itemCode,
             quantity: lineItem.quantity,
+            ...(selectedWarehouseProperty ? { properties: lineItem.properties ?? {} } : {}),
           })),
           lineItemFailures: failures,
         },
@@ -289,6 +301,20 @@ export class S4PriceListLineItemPriceWebhookService {
       );
 
       throw error;
+    }
+  }
+
+  // Never throws: the feature is a complement of the price flow.
+  async readSelectedWarehouseConfig(tenantModels) {
+    try {
+      return await this.selectedWarehouseConfigRepository.getConfig({ tenantModels });
+    } catch (error) {
+      this.log.warn?.({
+        msg: 'S4 line item price webhook: selected warehouse config could not be read',
+        error: error.message,
+      });
+
+      return null;
     }
   }
 

@@ -95,6 +95,7 @@ function buildService({
     },
   },
   company = { id: '900', properties: { idsap: '105049' } },
+  selectedWarehouseConfig = null,
   lineItems = {
     lineItems: [
       { id: '1', itemCode: '80000017', quantity: '3' },
@@ -106,21 +107,87 @@ function buildService({
   const fetchHubspotObject = jest.fn(async (_token, objectType) => (
     objectType === 'deals' ? deal : company
   ));
+  const readLineItems = jest.fn(async () => lineItems);
+  const selectedWarehouseConfigRepository = {
+    getConfig: jest.fn(async () => selectedWarehouseConfig),
+  };
 
   return {
     fetchHubspotObject,
+    readLineItems,
+    selectedWarehouseConfigRepository,
     service: new S4PriceListLineItemPriceWebhookService({
       hubspotAuth: { getAccessToken: jest.fn(async () => 'token') },
       tenantConfiguration: { getValue: jest.fn(async (_models, _key, fallback) => fallback) },
       resolveHubspotCredentials: jest.fn(async () => ({ clientConfigId: 'cfg' })),
       fetchHubspotObject,
-      readLineItems: jest.fn(async () => lineItems),
+      readLineItems,
+      selectedWarehouseConfigRepository,
       log: { info: jest.fn(), warn: jest.fn() },
     }),
   };
 }
 
 describe('S4PriceListLineItemPriceWebhookService.preparePayload', () => {
+  describe('selected warehouse property', () => {
+    const CONTEXT = { tenant: {}, tenantKey: 'tenant-a' };
+    const ACTIVE = {
+      isActive: true,
+      selectedWarehouseProperty: 'selected_warehouse',
+      stockProperty: 'selected_warehouse_stock',
+      plantBySalesOrganization: {},
+    };
+
+    it('does not change the HubSpot reads when the feature is off', async () => {
+      const { service, readLineItems } = buildService({ selectedWarehouseConfig: null });
+
+      const result = await service.preparePayload(ASSOCIATION_EVENT, {
+        ...CONTEXT, tenantModels: buildTenantModels(),
+      });
+
+      expect(readLineItems).toHaveBeenCalledWith({ token: 'token', lineItemIds: ['1', '2'] });
+      expect(result.payload.lineItems[0]).toEqual({ id: '1', itemCode: '80000017', quantity: '3' });
+    });
+
+    it('requests the configured property and passes properties through when active', async () => {
+      const { service, readLineItems } = buildService({
+        selectedWarehouseConfig: ACTIVE,
+        lineItems: {
+          lineItems: [
+            {
+              id: '1', itemCode: 'M1', quantity: '3', properties: { selected_warehouse: '0001', hs_sku: 'M1' },
+            },
+            { id: '2', itemCode: 'M2', quantity: '1', properties: {} },
+          ],
+          failures: [],
+        },
+      });
+
+      const result = await service.preparePayload(ASSOCIATION_EVENT, {
+        ...CONTEXT, tenantModels: buildTenantModels(),
+      });
+
+      expect(readLineItems).toHaveBeenCalledWith({
+        token: 'token', lineItemIds: ['1', '2'], extraProperties: ['selected_warehouse'],
+      });
+      expect(result.payload.lineItems).toEqual([
+        {
+          id: '1', itemCode: 'M1', quantity: '3', properties: { selected_warehouse: '0001', hs_sku: 'M1' },
+        },
+        { id: '2', itemCode: 'M2', quantity: '1', properties: {} },
+      ]);
+    });
+
+    it('reads the config with the tenant models', async () => {
+      const { service, selectedWarehouseConfigRepository } = buildService();
+      const tenantModels = buildTenantModels();
+
+      await service.preparePayload(ASSOCIATION_EVENT, { ...CONTEXT, tenantModels });
+
+      expect(selectedWarehouseConfigRepository.getConfig).toHaveBeenCalledWith({ tenantModels });
+    });
+  });
+
   it('arma el payload con el cliente del idsap de la company y las líneas del deal', async () => {
     const { service } = buildService();
     const tenantModels = buildTenantModels();

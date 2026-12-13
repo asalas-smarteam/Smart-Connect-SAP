@@ -44,9 +44,10 @@ with `isActive` anything other than the boolean `true`, behavior is unchanged an
 
 ## Requirements outside this code path
 
-- The selected-warehouse property must be read from HubSpot into the payload: the S/4 webhook
-  service must request it (`readLineItems({ extraProperties })`) and pass `properties` of each
-  line to the use case. The use case reads `lineItem.properties[selectedWarehouseProperty]`.
-- The webhook only triggers on line item `quantity` changes and associations, so changing the
-  warehouse alone does not recalculate; add the property to the subscription filter if wanted.
+- The S/4 webhook service requests `selectedWarehouseProperty` from HubSpot and passes the line
+  `properties` to the use case only when this config is active (otherwise reads are unchanged).
+- The webhook only triggers on association changes and `quantity` property changes
+  (`classifyEvent`), so changing the warehouse alone does not recalculate until the stock is
+  next refreshed by one of those events. Triggering on the warehouse property needs code plus a
+  `line_item.propertyChange` subscription for it on the HubSpot app.
 - The dropdown options (storage location codes of the plant) are maintained in the portal.

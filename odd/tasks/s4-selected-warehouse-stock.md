@@ -26,11 +26,17 @@ behavior; B1 and S/4 stay separate implementations that share only the config co
 
 ## Open questions
 
-- Webhook gap (outside this change): `s4PriceListLineItemPriceWebhook.service.js` reads line items
-  without extra properties and maps them to `{ id, itemCode, quantity }`, so the selected warehouse
-  never reaches the use case. It must call `readLineItems({ extraProperties: [<selectedWarehouseProperty>] })`
-  (needs the config read there) and pass `properties` per line. The webhook also only triggers on
-  `quantity` changes and associations, not on a warehouse change.
+- Gap 1 (webhook did not forward the selected warehouse): CLOSED by T6.
+- Gap 2 (open, NOT implemented, read-only finding): `classifyEvent` in
+  `s4PriceListLineItemPriceWebhook.service.js` accepts only (a) `associationType DEAL_TO_LINE_ITEM`
+  with `changeSource USER`, and (b) `subscriptionType line_item.propertyChange` with
+  `propertyName === 'quantity'` and `changeSource CRM_UI`. Any other event is skipped as
+  `unsupported_event`, so a warehouse change cannot trigger it without code, even if a HubSpot
+  subscription for that property existed. Needs: (1) code to also accept `propertyName ===
+  <selectedWarehouseProperty>` (config-driven), and (2) a `line_item.propertyChange` subscription
+  for that property on the HubSpot app (subscriptions live in the app, not in this repo; a
+  workflow webhook does not carry `subscriptionType`, so it would not match). Note the debounce
+  (`requireSkippedInWebhooksInPropertyChange`) applies per deal.
 - Dropdown options: one option per storage location code of the plant, maintained in the portal.
 
 ## Config (key `s4SelectedWarehouseStock`, `Configurations.value`)
@@ -53,6 +59,7 @@ Route: all inline by the single bounded writer (delegated direct); each task tes
 - [x] T3 Use case `attachSelectedWarehouseStock` in `SyncS4LineItemPricesByPriceList` + composition wiring. RED: 9 of 12 failed, composition wiring test failed without the wiring. Commit 54cd797.
 - [x] T4 Unit + composition tests (included in the T1-T3 commits). Manual run against S/4 dev (VPN): pending, user.
 - [x] T5 Docs / config example (this file + the spec doc).
+- [x] T6 Webhook forwards the selected warehouse: when `s4SelectedWarehouseStock` is active the service calls `readLineItems({ extraProperties: [selectedWarehouseProperty] })` and passes `properties` per line; otherwise reads and payload are unchanged. RED: 2 of 3 new tests failed. Commit: see git log (`feat(s4): forward the selected warehouse property`).
 
 ## Progress
 
