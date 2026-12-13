@@ -191,7 +191,11 @@ export function buildS4BusinessPartnerCreatePayload({
       ...defaults.BusinessPartner,
       ...orgOverlay.BusinessPartner,
       ...channelOverlay.BusinessPartner,
-      [WRITABLE_NAME_FIELD]: name,
+      // Opt-in per tenant (literal boolean true). Only the writable organization name is
+      // affected; OrganizationBPName2-4, person names and search terms are left as mapped.
+      [WRITABLE_NAME_FIELD]: creationConfig?.uppercaseOrganizationName === true
+        ? name.toUpperCase()
+        : name,
     };
   }
 
