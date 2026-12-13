@@ -1,5 +1,9 @@
 import { resolveS4PriceForMaterial } from '#domain/prices/s4-price-resolution.service.js';
 import { buildLineItemPriceNoteBody } from '#domain/prices/lineItemPriceNote.service.js';
+import {
+  buildSelectedWarehouseStockKey,
+  resolvePlantsForSalesOrganization,
+} from '#domain/warehouses/selected-warehouse-stock.service.js';
 import { normalizeNumber, toNonEmptyString } from '#shared/utils/string.utils.js';
 
 const NO_PRICE_REASON = 'no ZPR0 condition record for the customer price list,'
@@ -103,6 +107,12 @@ export class SyncS4LineItemPricesByPriceList {
     // es `({ token }) => Promise<Set<string>>`; sin ella no se filtran las propiedades.
     lineItemStockResolver = null,
     listWritableLineItemPropertyNames = null,
+    // Opcionales, "stock de la bodega seleccionada": `selectedWarehouseConfigRepository` expone
+    // `getConfig({ tenantModels })` -> config normalizada o null (feature apagada);
+    // `selectedWarehouseStockResolver` expone `resolveStock({ sapConfig, plants, storageLocations,
+    // itemCodes })` -> Map<clave, cantidad>. Sin alguno de los dos no se hace nada.
+    selectedWarehouseConfigRepository = null,
+    selectedWarehouseStockResolver = null,
     logger = { warn: () => {} },
   }) {
     // Sin default: la fecha decide qué condiciones de SAP están vigentes, y un default silencioso
@@ -131,7 +141,121 @@ export class SyncS4LineItemPricesByPriceList {
     this.dateProvider = dateProvider;
     this.lineItemStockResolver = lineItemStockResolver;
     this.listWritableLineItemPropertyNames = listWritableLineItemPropertyNames;
+    this.selectedWarehouseConfigRepository = selectedWarehouseConfigRepository;
+    this.selectedWarehouseStockResolver = selectedWarehouseStockResolver;
     this.logger = logger;
+  }
+
+  // Stock de la bodega (ubicación de almacén) que el asesor eligió en cada línea, en UNA propiedad
+  // configurable. NUNCA lanza: es un complemento del precio y cualquier fallo (config, S/4,
+  // HubSpot) se registra y se audita sin tocar el resultado. Sin config activa no hace nada ni
+  // llama a S/4; una línea sin bodega elegida se omite en silencio. El stock en 0 se escribe.
+  // Devuelve el bloque de audit, o null si no había nada que hacer.
+  async attachSelectedWarehouseStock({
+    enrichedLineItems, lineItems, salesOrganization, callRecorder, sapConfig, tenantModels,
+    token, tenantKey, dealId,
+  }) {
+    if (!this.selectedWarehouseConfigRepository || !this.selectedWarehouseStockResolver) {
+      return null;
+    }
+
+    try {
+      const config = await this.selectedWarehouseConfigRepository.getConfig({ tenantModels });
+
+      if (!config) {
+        return null;
+      }
+
+      const sourceById = new Map(lineItems.map((lineItem) => [toNonEmptyString(lineItem?.id), lineItem]));
+      const selections = enrichedLineItems
+        .map((lineItem) => {
+          const source = sourceById.get(lineItem.id);
+          const storageLocation = toNonEmptyString(
+            source?.properties?.[config.selectedWarehouseProperty]
+              ?? source?.[config.selectedWarehouseProperty]
+          );
+
+          return storageLocation ? { lineItem, storageLocation } : null;
+        })
+        .filter(Boolean);
+
+      if (selections.length === 0) {
+        return null;
+      }
+
+      const plants = resolvePlantsForSalesOrganization(config, salesOrganization);
+
+      if (plants.length === 0) {
+        this.logger.warn?.({
+          msg: 'S4 line item prices: selected warehouse stock skipped, no plant for the sales organization',
+          tenantKey,
+          dealId,
+          salesOrganization,
+        });
+
+        return { warnings: [{ code: 'plantNotResolved', message: 'No plant for the sales organization' }] };
+      }
+
+      // HubSpot rechaza el lote ENTERO si una propiedad no existe: se verifica antes de gastar la
+      // llamada a S/4.
+      const writable = this.listWritableLineItemPropertyNames
+        ? await this.listWritableLineItemPropertyNames({ token })
+        : null;
+
+      if (writable && !writable.has(config.stockProperty)) {
+        this.logger.warn?.({
+          msg: 'S4 line item prices: selected warehouse stock skipped, property not writable',
+          tenantKey,
+          dealId,
+          property: config.stockProperty,
+        });
+
+        return {
+          warnings: [{
+            code: 'stockPropertyNotWritable',
+            property: config.stockProperty,
+            message: `Stock property "${config.stockProperty}" does not exist or is read-only on line items; skipped`,
+          }],
+        };
+      }
+
+      const storageLocations = [...new Set(selections.map((entry) => entry.storageLocation))];
+      const itemCodes = [...new Set(selections.map((entry) => entry.lineItem.itemCode))];
+      // Plain object en lugar de Map: el grabador serializa la respuesta al audit.
+      const stock = new Map(Object.entries(await callRecorder.record(
+        {
+          target: 'sap',
+          method: 'GET',
+          path: '/API_MATERIAL_STOCK_SRV/A_MatlStkInAcctMod',
+          params: { plants: plants.join(','), storageLocations: storageLocations.join(','), materials: itemCodes.join(',') },
+        },
+        async () => Object.fromEntries(await this.selectedWarehouseStockResolver.resolveStock({
+          sapConfig, plants, storageLocations, itemCodes,
+        }))
+      )));
+
+      for (const { lineItem, storageLocation } of selections) {
+        const total = plants.reduce((sum, plant) => sum + (stock.get(buildSelectedWarehouseStockKey({
+          material: lineItem.itemCode, plant, storageLocation,
+        })) ?? 0), 0);
+
+        lineItem.warehouseStockProperties = {
+          ...(lineItem.warehouseStockProperties ?? {}),
+          [config.stockProperty]: Math.round(total * 1000) / 1000,
+        };
+      }
+
+      return { warnings: [], plants, lineCount: selections.length };
+    } catch (error) {
+      this.logger.warn?.({
+        msg: 'S4 line item prices: selected warehouse stock could not be resolved; writing prices only',
+        tenantKey,
+        dealId,
+        error: error.message,
+      });
+
+      return { warnings: [], error: { message: error.message } };
+    }
   }
 
   // Adjunta `warehouseStockProperties` a las líneas ya valorizadas. NUNCA lanza: el stock es un
@@ -530,6 +654,18 @@ export class SyncS4LineItemPricesByPriceList {
         dealId,
       });
 
+      const selectedWarehouseStock = await this.attachSelectedWarehouseStock({
+        enrichedLineItems,
+        lineItems,
+        salesOrganization,
+        callRecorder,
+        sapConfig,
+        tenantModels,
+        token,
+        tenantKey,
+        dealId,
+      });
+
       auditTrail.rounds = [{
         salesArea,
         customerPriceListType,
@@ -537,6 +673,7 @@ export class SyncS4LineItemPricesByPriceList {
         enrichedLineItems,
         skippedLineItems,
         ...(warehouseStock ? { warehouseStock } : {}),
+        ...(selectedWarehouseStock ? { selectedWarehouseStock } : {}),
       }];
 
       if (enrichedLineItems.length === 0) {
