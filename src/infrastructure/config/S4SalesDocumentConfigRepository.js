@@ -97,6 +97,7 @@ export function buildS4BusinessPartnerCreationDefaults() {
     },
     byDistributionChannel: {},
     bySalesOrganization: {},
+    uppercaseOrganizationName: false,
   };
 }
 
@@ -143,6 +144,8 @@ export class S4SalesDocumentConfigRepository {
         personDefaults: resolvePersonDefaults(toPlainObject(raw.personDefaults), defaults),
         byDistributionChannel: normalizeOverlays(raw.byDistributionChannel),
         bySalesOrganization: normalizeOverlays(raw.bySalesOrganization),
+        // Only a literal boolean true opts in; "true", 1 and the like stay off.
+        uppercaseOrganizationName: raw.uppercaseOrganizationName === true,
       };
     } catch (error) {
       console.error('s4BusinessPartnerCreation config read error:', error);

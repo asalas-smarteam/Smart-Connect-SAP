@@ -101,6 +101,7 @@ describe('S4SalesDocumentConfigRepository', () => {
       },
       byDistributionChannel: {},
       bySalesOrganization: {},
+      uppercaseOrganizationName: false,
     });
   });
 
@@ -170,6 +171,7 @@ describe('S4SalesDocumentConfigRepository', () => {
       },
       byDistributionChannel: {},
       bySalesOrganization: {},
+      uppercaseOrganizationName: false,
     });
   });
 
@@ -217,6 +219,7 @@ describe('S4SalesDocumentConfigRepository', () => {
       },
       byDistributionChannel: {},
       bySalesOrganization: {},
+      uppercaseOrganizationName: false,
     });
   });
 
@@ -267,6 +270,27 @@ describe('S4SalesDocumentConfigRepository', () => {
       });
 
       expect(Object.keys(config.byDistributionChannel)).toEqual(['03']);
+    });
+  });
+
+  describe('uppercaseOrganizationName', () => {
+    const readConfig = (value) => repository.getBusinessPartnerCreationConfig({
+      tenantModels: buildTenantModels({ [S4_BUSINESS_PARTNER_CREATION_CONFIG_KEY]: { value } }),
+    });
+
+    it('reads a literal boolean true', async () => {
+      await expect(readConfig({ uppercaseOrganizationName: true }))
+        .resolves.toHaveProperty('uppercaseOrganizationName', true);
+    });
+
+    it('defaults to false when the key is absent', async () => {
+      await expect(readConfig({ defaults: {} }))
+        .resolves.toHaveProperty('uppercaseOrganizationName', false);
+    });
+
+    it.each([['true'], [1], ['yes'], [null], [{}]])('normalizes %p to false', async (value) => {
+      await expect(readConfig({ uppercaseOrganizationName: value }))
+        .resolves.toHaveProperty('uppercaseOrganizationName', false);
     });
   });
 
