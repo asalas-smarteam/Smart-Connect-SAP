@@ -104,9 +104,12 @@ function buildService({
     failures: [],
   },
 } = {}) {
-  const fetchHubspotObject = jest.fn(async (_token, objectType) => (
-    objectType === 'deals' ? deal : company
-  ));
+  const fetchHubspotObject = jest.fn(async (_token, objectType) => {
+    if (objectType === 'line_items') {
+      return { id: '1', associations: { deals: { results: [{ id: '77' }] } } };
+    }
+    return objectType === 'deals' ? deal : company;
+  });
   const readLineItems = jest.fn(async () => lineItems);
   const selectedWarehouseConfigRepository = {
     getConfig: jest.fn(async () => selectedWarehouseConfig),
@@ -176,6 +179,67 @@ describe('S4PriceListLineItemPriceWebhookService.preparePayload', () => {
         },
         { id: '2', itemCode: 'M2', quantity: '1', properties: {} },
       ]);
+    });
+
+    describe('warehouse property change event', () => {
+      const WAREHOUSE_EVENT = {
+        ...LINE_ITEM_PROPERTY_EVENT, propertyName: 'selected_warehouse', propertyValue: '0001',
+      };
+      const run = (config, event) => {
+        const built = buildService({ selectedWarehouseConfig: config });
+        return built.service
+          .preparePayload(event, { ...CONTEXT, tenantModels: buildTenantModels() })
+          .then((result) => ({ result, ...built }));
+      };
+
+      it('is accepted and processed like a quantity change when the feature is active', async () => {
+        const { result, fetchHubspotObject } = await run(ACTIVE, WAREHOUSE_EVENT);
+
+        expect(result.skip).toBe(false);
+        expect(result.meta).toEqual(expect.objectContaining({ eventKind: 'lineItemPropertyChange', dealId: '77' }));
+        expect(fetchHubspotObject).toHaveBeenCalledWith('token', 'line_items', '1', { associations: ['deals'] });
+      });
+
+      it('is skipped when another property changes, even if active', async () => {
+        const { result } = await run(ACTIVE, { ...WAREHOUSE_EVENT, propertyName: 'other_property' });
+
+        expect(result).toEqual(expect.objectContaining({ skip: true, meta: expect.objectContaining({ reason: 'unsupported_event' }) }));
+      });
+
+      it('is skipped as unsupported_event when the feature is off', async () => {
+        const { result } = await run(null, WAREHOUSE_EVENT);
+
+        expect(result.skip).toBe(true);
+        expect(result.meta.reason).toBe('unsupported_event');
+      });
+
+      it('is skipped when the change does not come from the CRM UI (no loop on own writes)', async () => {
+        const { result } = await run(ACTIVE, { ...WAREHOUSE_EVENT, changeSource: 'INTEGRATION' });
+
+        expect(result.skip).toBe(true);
+        expect(result.meta.reason).toBe('unsupported_event');
+      });
+
+      it('treats a failed config read as the feature being off', async () => {
+        const built = buildService();
+        built.selectedWarehouseConfigRepository.getConfig.mockRejectedValue(new Error('mongo down'));
+
+        const result = await built.service.preparePayload(WAREHOUSE_EVENT, {
+          ...CONTEXT, tenantModels: buildTenantModels(),
+        });
+
+        expect(result.meta.reason).toBe('unsupported_event');
+      });
+
+      it('does not read the config for a quantity event just to classify it', async () => {
+        const built = buildService();
+
+        await built.service.preparePayload(LINE_ITEM_PROPERTY_EVENT, {
+          ...CONTEXT, tenantModels: buildTenantModels(),
+        });
+
+        expect(built.selectedWarehouseConfigRepository.getConfig).toHaveBeenCalledTimes(1);
+      });
     });
 
     it('reads the config with the tenant models', async () => {

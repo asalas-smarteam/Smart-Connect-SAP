@@ -46,8 +46,8 @@ with `isActive` anything other than the boolean `true`, behavior is unchanged an
 
 - The S/4 webhook service requests `selectedWarehouseProperty` from HubSpot and passes the line
   `properties` to the use case only when this config is active (otherwise reads are unchanged).
-- The webhook only triggers on association changes and `quantity` property changes
-  (`classifyEvent`), so changing the warehouse alone does not recalculate until the stock is
-  next refreshed by one of those events. Triggering on the warehouse property needs code plus a
-  `line_item.propertyChange` subscription for it on the HubSpot app.
+- The webhook also triggers on a `line_item.propertyChange` of `selectedWarehouseProperty` (only
+  from the CRM UI, so the integration's own writes never loop), but only while this config is
+  active; otherwise that property is ignored. HubSpot only sends those events if the app has a
+  `line_item.propertyChange` subscription for the property (configured in the app, not here).
 - The dropdown options (storage location codes of the plant) are maintained in the portal.

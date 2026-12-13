@@ -43,7 +43,9 @@ function skipResult(reason, extraMeta = {}) {
   };
 }
 
-function classifyEvent(payload = {}) {
+// `selectedWarehouseProperty` is the configured selected-warehouse line item property, or null
+// when the feature is off (then it is ignored and only `quantity` counts, as always).
+function classifyEvent(payload = {}, selectedWarehouseProperty = null) {
   if (
     payload?.associationType === SUPPORTED_ASSOCIATION_TYPE
     && payload?.changeSource === SUPPORTED_ASSOCIATION_CHANGE_SOURCE
@@ -53,7 +55,10 @@ function classifyEvent(payload = {}) {
 
   if (
     payload?.subscriptionType === SUPPORTED_LINE_ITEM_SUBSCRIPTION
-    && payload?.propertyName === SUPPORTED_LINE_ITEM_PROPERTY
+    && (
+      payload?.propertyName === SUPPORTED_LINE_ITEM_PROPERTY
+      || (selectedWarehouseProperty && payload?.propertyName === selectedWarehouseProperty)
+    )
     && payload?.changeSource === SUPPORTED_PROPERTY_CHANGE_SOURCE
   ) {
     return 'lineItemPropertyChange';
@@ -89,7 +94,20 @@ export class S4PriceListLineItemPriceWebhookService {
   }
 
   async preparePayload(payload, { tenantModels, tenant, tenantKey }) {
-    const eventKind = classifyEvent(payload);
+    let eventKind = classifyEvent(payload);
+    let selectedWarehouseConfig;
+
+    // The config is read only for a property change of another property coming from the CRM UI:
+    // the only event the selected-warehouse property could turn into a supported one. Everything
+    // else is classified exactly as before.
+    if (
+      !eventKind
+      && payload?.subscriptionType === SUPPORTED_LINE_ITEM_SUBSCRIPTION
+      && payload?.changeSource === SUPPORTED_PROPERTY_CHANGE_SOURCE
+    ) {
+      selectedWarehouseConfig = await this.readSelectedWarehouseConfig(tenantModels);
+      eventKind = classifyEvent(payload, selectedWarehouseConfig?.selectedWarehouseProperty ?? null);
+    }
 
     if (!eventKind) {
       return skipResult('unsupported_event');
@@ -256,7 +274,9 @@ export class S4PriceListLineItemPriceWebhookService {
 
       // Only when the selected-warehouse feature is active is its property requested from
       // HubSpot and forwarded; otherwise the reads and the payload stay exactly as they were.
-      const selectedWarehouseConfig = await this.readSelectedWarehouseConfig(tenantModels);
+      if (selectedWarehouseConfig === undefined) {
+        selectedWarehouseConfig = await this.readSelectedWarehouseConfig(tenantModels);
+      }
       const selectedWarehouseProperty = selectedWarehouseConfig?.selectedWarehouseProperty ?? null;
       const { lineItems, failures } = await this.readLineItems({
         token,
