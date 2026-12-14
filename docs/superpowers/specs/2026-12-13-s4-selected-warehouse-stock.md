@@ -67,3 +67,15 @@ without a hyphen (legacy) keeps working: the plant then comes from the sales org
   `batchExpiry` is active) are cleared with `''`, and the audit gets `warehousePlantMismatch` with the
   line id, value, plant and location. The price flow is never affected.
 - S/4 reads are grouped as before and invalid lines add no material or location to them.
+
+## Per-plant allowlist of storage locations (W2)
+
+Optional `allowedWarehousesByPlant` in the `s4SelectedWarehouseStock` value:
+`{ "PLANT": ["0108", "D800"] }`. Only the listed storage locations are valid for a plant listed
+there; a plant that is NOT in the map is unrestricted (all its locations are valid). Plant keys are
+uppercased, locations trimmed and deduplicated, malformed entries are ignored, and an absent or empty
+map means no restriction (the key is omitted from the normalized config).
+
+A line whose location is not allowed for its plant (value plant, or the deal's resolved plants for a
+legacy bare value) is treated like a plant mismatch: no S/4 read for it, the owned properties are
+cleared with `''`, and the audit gets `warehouseNotAllowed` (line id, value, plant, location).

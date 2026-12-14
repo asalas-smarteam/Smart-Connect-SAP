@@ -39,3 +39,9 @@ Independent of B1-B4: a revert of the W1 commit leaves the batch expiry feature 
 storage location values.
 
 - [x] W1 Parse `PLANT-LOCATION` selected-warehouse values (legacy bare location still works), validate the plant against the deal's resolved plants, clear the owned properties and audit `warehousePlantMismatch` / `warehouseValueInvalid` without S/4 calls for invalid lines. RED: parser suite failed on a missing module; 8 of the new use case tests failed. GREEN: parser 9/9 (4 after the allowlist split), use case suites passing. Commit: see git log (`feat(s4): accept PLANT-LOCATION selected warehouse values and validate the plant`).
+
+## W2 Per-plant allowlist of storage locations
+
+Independent of B1-B4 (revert W2 first, then W1).
+
+- [x] W2 `allowedWarehousesByPlant` normalizer + `isWarehouseAllowedForPlants`, `warehouseNotAllowed` audit code, clearing of the owned properties, no S/4 read for invalid lines. RED: allowlist domain suite failed on the missing export and 2 use case tests failed. GREEN: 36/36 in the touched suites. Commit: see git log (`feat(s4): restrict selected warehouses with a per-plant allowlist`).

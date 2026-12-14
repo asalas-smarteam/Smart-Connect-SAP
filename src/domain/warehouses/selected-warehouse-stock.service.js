@@ -8,6 +8,7 @@
 //       selectedWarehouseProperty: '<line item property holding the storage location code>',
 //       stockProperty: '<line item property that receives the stock>',
 //       plantBySalesOrganization: { '<salesOrg>': '<plant>' | ['<plant>', ...] },  // optional
+//       allowedWarehousesByPlant: { '<plant>': ['<storage location>', ...] },  // optional allowlist
 //       batchExpiry: { isActive: true, stockTypes?, horizonDays?, includeExpired?, properties? }  // optional
 //   } }
 import { normalizeSelectedWarehouseBatchConfig } from '#domain/batches/selected-warehouse-batch.service.js';
@@ -70,6 +71,7 @@ export function normalizeSelectedWarehouseStockConfig(rawValue) {
   }
 
   const batchExpiry = normalizeSelectedWarehouseBatchConfig(rawValue.batchExpiry);
+  const allowedWarehousesByPlant = normalizeAllowedWarehouses(rawValue.allowedWarehousesByPlant);
 
   return {
     isActive: true,
@@ -78,7 +80,46 @@ export function normalizeSelectedWarehouseStockConfig(rawValue) {
     plantBySalesOrganization: normalizePlantMap(rawValue.plantBySalesOrganization),
     // Only present when active, so a config without it keeps its previous shape.
     ...(batchExpiry ? { batchExpiry } : {}),
+    ...(allowedWarehousesByPlant ? { allowedWarehousesByPlant } : {}),
   };
+}
+
+// { PLANT: ['0108', ...] } -> normalized map, or null when there is nothing to restrict. A plant
+// without a valid location list is dropped (= unrestricted), never turned into "nothing allowed".
+function normalizeAllowedWarehouses(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return null;
+  }
+
+  const map = {};
+
+  for (const [plant, locations] of Object.entries(value)) {
+    const key = plant.trim().toUpperCase();
+    const list = Array.isArray(locations)
+      ? [...new Set(locations.filter((code) => typeof code === 'string').map((code) => code.trim()).filter(Boolean))]
+      : [];
+
+    if (key && list.length > 0) {
+      map[key] = list;
+    }
+  }
+
+  return Object.keys(map).length > 0 ? map : null;
+}
+
+// A storage location is valid for a plant unless the plant is in the allowlist and the location is
+// not listed. With several plants, every restricted one must list it.
+export function isWarehouseAllowedForPlants(config, plants, location) {
+  const allowlist = config?.allowedWarehousesByPlant;
+
+  if (!allowlist) {
+    return true;
+  }
+
+  return plants.every((plant) => {
+    const allowed = allowlist[String(plant ?? '').trim().toUpperCase()];
+    return !allowed || allowed.includes(location);
+  });
 }
 
 // Sales organization -> plant(s). Identity unless the config maps it.

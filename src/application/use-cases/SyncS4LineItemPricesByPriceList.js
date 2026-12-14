@@ -7,6 +7,7 @@ import {
 import { projectSelectedWarehouseBatchProperties } from '#domain/batches/projections/line-item-properties.projection.js';
 import {
   buildSelectedWarehouseStockKey,
+  isWarehouseAllowedForPlants,
   resolvePlantsForSalesOrganization,
 } from '#domain/warehouses/selected-warehouse-stock.service.js';
 import { parseSelectedWarehouseValue } from '#domain/warehouses/selected-warehouse-value.service.js';
@@ -265,6 +266,13 @@ export class SyncS4LineItemPricesByPriceList {
             code: 'warehousePlantMismatch',
             ...detail,
             message: `Plant ${parsed.plant} of the selected warehouse is not the deal plant (${plants.join(',')})`,
+          });
+          toClear.push(lineItem);
+        } else if (!isWarehouseAllowedForPlants(config, linePlants, parsed.location)) {
+          warnings.push({
+            code: 'warehouseNotAllowed',
+            ...detail,
+            message: `Storage location ${parsed.location} is not allowed for plant ${detail.plant}`,
           });
           toClear.push(lineItem);
         } else {
