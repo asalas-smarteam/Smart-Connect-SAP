@@ -45,3 +45,15 @@ storage location values.
 Independent of B1-B4 (revert W2 first, then W1).
 
 - [x] W2 `allowedWarehousesByPlant` normalizer + `isWarehouseAllowedForPlants`, `warehouseNotAllowed` audit code, clearing of the owned properties, no S/4 read for invalid lines. RED: allowlist domain suite failed on the missing export and 2 use case tests failed. GREEN: 36/36 in the touched suites. Commit: see git log (`feat(s4): restrict selected warehouses with a per-plant allowlist`).
+
+## D1 Decouple batch expiry from the dropdown (TENTATIVE, NOT STARTED)
+
+Pending a product decision: only built if the warehouse dropdown is dropped or if the expiry must
+work without a selection. Likely high priority in that case, so reverting the dropdown (W1/W2) never
+has to drag the expiry feature.
+
+- [ ] D1 Move batch expiry into its own step with a warehouse scope resolver: use the line's selected
+  warehouse when one exists; otherwise fall back to a per-plant mode (nearest-expiry batch with stock
+  across the plant of the deal, or an explicit `batchExpiry.warehouses` list). Per-plant mode must run
+  on the existing association and quantity events, not only on dropdown changes, and must not depend
+  on the stock property being writable. Expected size: ~150 authored lines plus tests. Not started.
