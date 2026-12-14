@@ -236,6 +236,145 @@ describe('SyncS4LineItemPricesByPriceList selected warehouse stock', () => {
     expect(sentStock(updateLineItems)).toEqual([undefined]);
   });
 
+  describe('PLANT-LOCATION values and the per-plant allowlist', () => {
+    const PLANT_CONFIG = {
+      ...CONFIG,
+      plantBySalesOrganization: { ORG1: ['PLANT_A'] },
+    };
+
+    it('reads the location of a PLANT-LOCATION value for the resolved plant', async () => {
+      const { useCase, updateLineItems, selectedWarehouseStockResolver } = build({
+        config: PLANT_CONFIG,
+        stock: new Map([[key('M1', 'PLANT_A', '0001'), 7]]),
+      });
+
+      await useCase.execute(payload([line('1', 'plant_a-0001')]), CONTEXT);
+
+      expect(selectedWarehouseStockResolver.resolveStock).toHaveBeenCalledWith(expect.objectContaining({
+        plants: ['PLANT_A'], storageLocations: ['0001'],
+      }));
+      expect(sentStock(updateLineItems)).toEqual([{ selected_warehouse_stock: 7 }]);
+    });
+
+    it('keeps a legacy bare location working', async () => {
+      const { useCase, updateLineItems } = build({
+        config: PLANT_CONFIG,
+        stock: new Map([[key('M1', 'PLANT_A', '0002'), 3]]),
+      });
+
+      await useCase.execute(payload([line('1', '0002')]), CONTEXT);
+
+      expect(sentStock(updateLineItems)).toEqual([{ selected_warehouse_stock: 3 }]);
+    });
+
+    describe('allowlist (allowedWarehousesByPlant)', () => {
+      const ALLOW_CONFIG = { ...PLANT_CONFIG, allowedWarehousesByPlant: { PLANT_A: ['0001', '0002'] } };
+
+      it('treats a plant absent from the allowlist as fully allowed', async () => {
+        const { useCase, updateLineItems } = build({
+          config: { ...ALLOW_CONFIG, allowedWarehousesByPlant: { PLANT_Z: ['9999'] } },
+          stock: new Map([[key('M1', 'PLANT_A', '0777'), 2]]),
+        });
+
+        await useCase.execute(payload([line('1', 'PLANT_A-0777')]), CONTEXT);
+
+        expect(sentStock(updateLineItems)).toEqual([{ selected_warehouse_stock: 2 }]);
+      });
+
+      it('serves a listed location, bare or plant-qualified', async () => {
+        const { useCase, updateLineItems } = build({
+          config: ALLOW_CONFIG,
+          stock: new Map([[key('M1', 'PLANT_A', '0001'), 4]]),
+        });
+
+        await useCase.execute(payload([line('1', 'PLANT_A-0001'), line('2', '0001')]), CONTEXT);
+
+        expect(sentStock(updateLineItems)).toEqual([{ selected_warehouse_stock: 4 }, { selected_warehouse_stock: 4 }]);
+      });
+
+      it('clears the stock and audits a location that is not in the allowlist', async () => {
+        const { useCase, updateLineItems, selectedWarehouseStockResolver } = build({ config: ALLOW_CONFIG });
+
+        const result = await useCase.execute(payload([line('1', 'PLANT_A-0999'), line('2', '0999')]), CONTEXT);
+
+        expect(selectedWarehouseStockResolver.resolveStock).not.toHaveBeenCalled();
+        expect(sentStock(updateLineItems)).toEqual([{ selected_warehouse_stock: '' }, { selected_warehouse_stock: '' }]);
+        expect(result.audit.rounds[0].selectedWarehouseStock.warnings.map((warning) => warning.code))
+          .toEqual(['warehouseNotAllowed', 'warehouseNotAllowed']);
+        expect(result.audit.rounds[0].selectedWarehouseStock.warnings[0]).toEqual(expect.objectContaining({
+          lineItemId: '1', value: 'PLANT_A-0999', plant: 'PLANT_A', location: '0999',
+        }));
+      });
+
+      it('mixes allowed, not allowed and mismatched lines in one event', async () => {
+        const { useCase, updateLineItems, selectedWarehouseStockResolver } = build({
+          config: ALLOW_CONFIG,
+          stock: new Map([[key('M1', 'PLANT_A', '0002'), 6]]),
+        });
+
+        await useCase.execute(payload([
+          line('1', 'PLANT_A-0002'), line('2', 'PLANT_A-0999', 'M9'), line('3', 'PLANT_B-0002', 'M8'),
+        ]), CONTEXT);
+
+        expect(selectedWarehouseStockResolver.resolveStock).toHaveBeenCalledTimes(1);
+        expect(selectedWarehouseStockResolver.resolveStock).toHaveBeenCalledWith(expect.objectContaining({
+          plants: ['PLANT_A'], storageLocations: ['0002'], itemCodes: ['M1'],
+        }));
+        expect(sentStock(updateLineItems)).toEqual([
+          { selected_warehouse_stock: 6 }, { selected_warehouse_stock: '' }, { selected_warehouse_stock: '' },
+        ]);
+      });
+    });
+
+    it('clears the stock and audits a plant mismatch, without reading S/4 for that line', async () => {
+      const { useCase, updateLineItems, selectedWarehouseStockResolver } = build({ config: PLANT_CONFIG });
+
+      const result = await useCase.execute(payload([line('1', 'PLANT_B-0001')]), CONTEXT);
+
+      expect(selectedWarehouseStockResolver.resolveStock).not.toHaveBeenCalled();
+      expect(sentStock(updateLineItems)).toEqual([{ selected_warehouse_stock: '' }]);
+      expect(result.data.lineItems[0].Price).toBe(2);
+      expect(result.audit.rounds[0].selectedWarehouseStock.warnings).toEqual([{
+        code: 'warehousePlantMismatch',
+        lineItemId: '1',
+        value: 'PLANT_B-0001',
+        plant: 'PLANT_B',
+        location: '0001',
+        message: expect.any(String),
+      }]);
+    });
+
+    it('mixes valid and invalid lines: invalid ones add nothing to the S/4 read', async () => {
+      const { useCase, updateLineItems, selectedWarehouseStockResolver } = build({
+        config: PLANT_CONFIG,
+        stock: new Map([[key('M1', 'PLANT_A', '0001'), 5]]),
+      });
+
+      await useCase.execute(payload([
+        line('1', 'PLANT_A-0001'), line('2', 'PLANT_B-0002'), line('3', 'PLANT_C-0999', 'M9'),
+      ]), CONTEXT);
+
+      expect(selectedWarehouseStockResolver.resolveStock).toHaveBeenCalledTimes(1);
+      expect(selectedWarehouseStockResolver.resolveStock).toHaveBeenCalledWith(expect.objectContaining({
+        plants: ['PLANT_A'], storageLocations: ['0001'], itemCodes: ['M1'],
+      }));
+      expect(sentStock(updateLineItems)[0]).toEqual({ selected_warehouse_stock: 5 });
+      expect(sentStock(updateLineItems)[1]).toEqual({ selected_warehouse_stock: '' });
+      expect(sentStock(updateLineItems)[2]).toEqual({ selected_warehouse_stock: '' });
+    });
+
+    it('skips a malformed value with a warning and leaves the line untouched', async () => {
+      const { useCase, updateLineItems, selectedWarehouseStockResolver } = build({ config: PLANT_CONFIG });
+
+      const result = await useCase.execute(payload([line('1', '-0001')]), CONTEXT);
+
+      expect(selectedWarehouseStockResolver.resolveStock).not.toHaveBeenCalled();
+      expect(sentStock(updateLineItems)).toEqual([undefined]);
+      expect(result.audit.rounds[0].selectedWarehouseStock.warnings[0])
+        .toEqual(expect.objectContaining({ code: 'warehouseValueInvalid', lineItemId: '1', value: '-0001' }));
+    });
+  });
+
   it('skips with a warning, without an S/4 call, when the stock property is not writable', async () => {
     const { useCase, updateLineItems, selectedWarehouseStockResolver, logger } = build({
       writable: new Set(['other']),
