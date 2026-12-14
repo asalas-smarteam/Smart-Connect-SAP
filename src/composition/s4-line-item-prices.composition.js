@@ -10,6 +10,8 @@ import { buildNotifyLineItemPriceOutcome } from '#infrastructure/hubspot/lineIte
 import { getWebhookFailureNotificationConfig } from '#infrastructure/config/webhookFailureNotification.config.js';
 import logger from '#infrastructure/logger/logger.js';
 import S4LineItemStockAdapter from '#infrastructure/sap/products/S4LineItemStockAdapter.js';
+import S4SelectedWarehouseStockAdapter from '#infrastructure/sap/products/S4SelectedWarehouseStockAdapter.js';
+import SelectedWarehouseStockConfigRepository from '#infrastructure/config/SelectedWarehouseStockConfigRepository.js';
 import syncLogAdapter from '#infrastructure/sync/SyncLogAdapter.js';
 import requestTenantModelsAdapter from '#infrastructure/tenants/RequestTenantModelsAdapter.js';
 import s4PriceListLineItemPriceWebhookService from '#infrastructure/webhook/s4PriceListLineItemPriceWebhook.service.js';
@@ -60,6 +62,10 @@ export function buildSyncS4LineItemPrices({
     // HubSpot rejects the whole batch when one property does not exist, so the stock properties
     // are filtered against the writable line item properties of the portal.
     listWritableLineItemPropertyNames: ({ token }) => listWritablePropertyNames(token, 'line_item'),
+    // Selected-warehouse stock (opt-in per tenant via the `s4SelectedWarehouseStock` config; both
+    // are no-ops for tenants without it). Explicit for the same reason as the pieces above.
+    selectedWarehouseConfigRepository: new SelectedWarehouseStockConfigRepository(),
+    selectedWarehouseStockResolver: new S4SelectedWarehouseStockAdapter(),
     logger,
   });
 }

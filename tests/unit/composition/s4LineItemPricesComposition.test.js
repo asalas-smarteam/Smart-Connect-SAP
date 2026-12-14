@@ -8,6 +8,8 @@ import SyncS4LineItemPricesByPriceList from '../../../src/application/use-cases/
 import { S4PriceListLineItemPriceWebhookService } from '../../../src/infrastructure/webhook/s4PriceListLineItemPriceWebhook.service.js';
 import lineItemPriceWebhookPayloadAdapter from '../../../src/infrastructure/webhook/LineItemPriceWebhookPayloadAdapter.js';
 import { S4LineItemStockAdapter } from '../../../src/infrastructure/sap/products/S4LineItemStockAdapter.js';
+import { S4SelectedWarehouseStockAdapter } from '../../../src/infrastructure/sap/products/S4SelectedWarehouseStockAdapter.js';
+import { SelectedWarehouseStockConfigRepository } from '../../../src/infrastructure/config/SelectedWarehouseStockConfigRepository.js';
 import { buildLineItemPriceControllerDependencies } from '../../../src/composition/line-item-prices.composition.js';
 
 describe('s4-line-item-prices.composition', () => {
@@ -44,6 +46,14 @@ describe('s4-line-item-prices.composition', () => {
     expect(useCase.lineItemStockResolver).toBeInstanceOf(S4LineItemStockAdapter);
     expect(typeof useCase.lineItemStockResolver.resolveStockProperties).toBe('function');
     expect(typeof useCase.listWritableLineItemPropertyNames).toBe('function');
+  });
+
+  it('wires the selected-warehouse stock config repository and S/4 resolver', () => {
+    const useCase = buildSyncS4LineItemPrices();
+
+    expect(useCase.selectedWarehouseConfigRepository).toBeInstanceOf(SelectedWarehouseStockConfigRepository);
+    expect(useCase.selectedWarehouseStockResolver).toBeInstanceOf(S4SelectedWarehouseStockAdapter);
+    expect(typeof useCase.selectedWarehouseStockResolver.resolveStock).toBe('function');
   });
 
   it('the property filter lists the line_item object type properties with the received token', async () => {
