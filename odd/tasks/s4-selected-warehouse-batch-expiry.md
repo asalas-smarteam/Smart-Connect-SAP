@@ -22,10 +22,13 @@ without ever breaking the price flow.
 Route: delegated direct, single writer; each task test-first.
 
 - [x] B1 Domain: config normalizer (`batchExpiry`), batch lookup scoped to the selected warehouse, line item projection, constants. RED: new suite failed on a missing module. GREEN: `tests/unit/domain` 66 suites passed. Commit bbe9a57.
-- [x] B2 Infrastructure: `S4SelectedWarehouseBatchAdapter` (one stock read per run, one chunked batch master read for the batch managed materials). Tests written before the code, but the RED run was not captured separately; GREEN: 5 tests passed. Commit: see git log (`feat(s4): read stock batches and batch master dates for the selected warehouse`).
-- [ ] B3 Use case + composition wiring + audit + tests.
-- [ ] B4 Docs closure and final verification.
+- [x] B2 Infrastructure: `S4SelectedWarehouseBatchAdapter` (one stock read per run, one chunked batch master read for the batch managed materials). Tests written before the code, but the RED run was not captured separately; GREEN: 5 tests passed. Commit 357d356.
+- [x] B3 Use case `attachSelectedWarehouseBatchExpiry` (inside `attachSelectedWarehouseStock`), audit under `selectedWarehouseStock.batchExpiry`, composition wiring. RED: 5 of 8 new use case tests failed. GREEN: 8/8; composition test added (its RED was not captured separately). Commit 7f7b137.
+- [x] B4 Docs closure and final verification. `tests/unit/{domain,application,composition,infrastructure}`: 257 suites passed, 1 failed (`sendMappedItemsToHubspot`, pre-existing on origin/main, environmental). This commit.
 
 ## Progress
 
-- B1 done.
+- All tasks done. Known limits: the batch read does its own stock read (the stock value keeps its
+  own unchanged read), so a deal with batch expiry on makes 2 stock reads + 1 chunked batch master
+  read per run; if the stock property is not writable the whole selected-warehouse block (batches too)
+  is skipped. Manual run against S/4 dev (VPN) and creating the four portal properties: pending, user.
