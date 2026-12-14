@@ -51,3 +51,19 @@ with `isActive` anything other than the boolean `true`, behavior is unchanged an
   active; otherwise that property is ignored. HubSpot only sends those events if the app has a
   `line_item.propertyChange` subscription for the property (configured in the app, not here).
 - The dropdown options (storage location codes of the plant) are maintained in the portal.
+
+## Plant-qualified dropdown values (W1)
+
+The selected-warehouse property value may be `PLANT-LOCATION` (for example `PLNT-0108`): plant and
+storage location joined by the FIRST hyphen (location codes never contain a hyphen). A bare value
+without a hyphen (legacy) keeps working: the plant then comes from the sales organization as before.
+
+- Parsing is a pure helper (`parseSelectedWarehouseValue`): plant uppercased, location trimmed. An
+  empty or malformed value (`-0108`, `PLNT-`) is skipped with the audit warning `warehouseValueInvalid`
+  and the line is left untouched.
+- Plant resolution is unchanged (sales organization -> `plantBySalesOrganization`, default identity).
+  When the value carries a plant it MUST be one of the deal's resolved plants. Otherwise it is a
+  mismatch: S/4 is not read for that line, the stock property (and the batch properties when
+  `batchExpiry` is active) are cleared with `''`, and the audit gets `warehousePlantMismatch` with the
+  line id, value, plant and location. The price flow is never affected.
+- S/4 reads are grouped as before and invalid lines add no material or location to them.

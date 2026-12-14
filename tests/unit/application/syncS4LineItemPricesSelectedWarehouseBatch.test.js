@@ -180,6 +180,45 @@ describe('SyncS4LineItemPricesByPriceList selected warehouse batch expiry', () =
     expect(sentProperties(updateLineItems).map((props) => props?.lote_proximo_vencer)).toEqual(['B1', 'B2', 'B1']);
   });
 
+  it('clears the stock and the four batch properties of an invalid line, and reads only for valid ones', async () => {
+    const config = normalizeSelectedWarehouseStockConfig({
+      ...RAW_CONFIG,
+      plantBySalesOrganization: { ORG1: ['PLANT_A'] },
+    });
+    const { useCase, updateLineItems, selectedWarehouseBatchResolver } = build({
+      config,
+      rows: {
+        stockRows: [stockRow({ Plant: 'PLANT_A' })],
+        batchRows: [{ Material: 'M1', Batch: 'B1', ShelfLifeExpirationDate: '2026-12-24T00:00:00.000Z' }],
+      },
+    });
+
+    await useCase.execute(payload([line('1', 'PLANT_A-0001'), line('2', 'PLANT_B-0500', 'M9')]), CONTEXT);
+
+    expect(selectedWarehouseBatchResolver.resolveBatchRows).toHaveBeenCalledTimes(1);
+    expect(selectedWarehouseBatchResolver.resolveBatchRows).toHaveBeenCalledWith(expect.objectContaining({
+      plants: ['PLANT_A'], storageLocations: ['0001'], itemCodes: ['M1'],
+    }));
+    const [valid, cleared] = sentProperties(updateLineItems);
+    expect(valid.lote_proximo_vencer).toBe('B1');
+    expect(cleared).toEqual({
+      selected_warehouse_stock: '',
+      lote_proximo_vencer: '',
+      fecha_vencimiento_proxima: '',
+      dias_para_vencer: '',
+      lotes_detalle: '',
+    });
+  });
+
+  it('makes no S/4 call at all when every selected line is invalid', async () => {
+    const { useCase, selectedWarehouseBatchResolver, selectedWarehouseStockResolver } = build();
+
+    await useCase.execute(payload([line('1', 'OTHR-0500')]), CONTEXT);
+
+    expect(selectedWarehouseBatchResolver.resolveBatchRows).not.toHaveBeenCalled();
+    expect(selectedWarehouseStockResolver.resolveStock).not.toHaveBeenCalled();
+  });
+
   it('leaves lines without a selected warehouse untouched', async () => {
     const { useCase, updateLineItems } = build();
 

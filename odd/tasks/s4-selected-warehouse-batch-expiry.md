@@ -32,3 +32,10 @@ Route: delegated direct, single writer; each task test-first.
   own unchanged read), so a deal with batch expiry on makes 2 stock reads + 1 chunked batch master
   read per run; if the stock property is not writable the whole selected-warehouse block (batches too)
   is skipped. Manual run against S/4 dev (VPN) and creating the four portal properties: pending, user.
+
+## W1 Plant-qualified dropdown values
+
+Independent of B1-B4: a revert of the W1 commit leaves the batch expiry feature working with bare
+storage location values.
+
+- [x] W1 Parse `PLANT-LOCATION` selected-warehouse values (legacy bare location still works), validate the plant against the deal's resolved plants, clear the owned properties and audit `warehousePlantMismatch` / `warehouseValueInvalid` without S/4 calls for invalid lines. RED: parser suite failed on a missing module; 8 of the new use case tests failed. GREEN: parser 9/9 (4 after the allowlist split), use case suites passing. Commit: see git log (`feat(s4): accept PLANT-LOCATION selected warehouse values and validate the plant`).

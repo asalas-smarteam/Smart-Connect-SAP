@@ -9,6 +9,7 @@ import {
   buildSelectedWarehouseStockKey,
   resolvePlantsForSalesOrganization,
 } from '#domain/warehouses/selected-warehouse-stock.service.js';
+import { parseSelectedWarehouseValue } from '#domain/warehouses/selected-warehouse-value.service.js';
 import { normalizeNumber, toNonEmptyString } from '#shared/utils/string.utils.js';
 
 const NO_PRICE_REASON = 'no ZPR0 condition record for the customer price list,'
@@ -177,19 +178,19 @@ export class SyncS4LineItemPricesByPriceList {
       }
 
       const sourceById = new Map(lineItems.map((lineItem) => [toNonEmptyString(lineItem?.id), lineItem]));
-      const selections = enrichedLineItems
+      const rawSelections = enrichedLineItems
         .map((lineItem) => {
           const source = sourceById.get(lineItem.id);
-          const storageLocation = toNonEmptyString(
+          const value = toNonEmptyString(
             source?.properties?.[config.selectedWarehouseProperty]
               ?? source?.[config.selectedWarehouseProperty]
           );
 
-          return storageLocation ? { lineItem, storageLocation } : null;
+          return value ? { lineItem, value } : null;
         })
         .filter(Boolean);
 
-      if (selections.length === 0) {
+      if (rawSelections.length === 0) {
         return null;
       }
 
@@ -229,6 +230,73 @@ export class SyncS4LineItemPricesByPriceList {
         };
       }
 
+      // Lines that cannot be served (malformed value, plant that is not the deal's, location outside
+      // the allowlist) are cleared, never read from S/4, and audited; the rest are "selections".
+      const selections = [];
+      const warnings = [];
+      const clearedProperties = {
+        [config.stockProperty]: '',
+        ...(config.batchExpiry
+          ? Object.fromEntries(listSelectedWarehouseBatchPropertyNames(config.batchExpiry).map((name) => [name, '']))
+          : {}),
+      };
+      const toClear = [];
+
+      for (const { lineItem, value } of rawSelections) {
+        const parsed = parseSelectedWarehouseValue(value);
+
+        if (!parsed) {
+          warnings.push({
+            code: 'warehouseValueInvalid',
+            lineItemId: lineItem.id,
+            value,
+            message: `Selected warehouse value "${value}" is not PLANT-LOCATION or a storage location; skipped`,
+          });
+          continue;
+        }
+
+        const linePlants = parsed.plant ? [parsed.plant] : plants;
+        const detail = {
+          lineItemId: lineItem.id, value, plant: parsed.plant ?? plants.join(','), location: parsed.location,
+        };
+
+        if (parsed.plant && !plants.includes(parsed.plant)) {
+          warnings.push({
+            code: 'warehousePlantMismatch',
+            ...detail,
+            message: `Plant ${parsed.plant} of the selected warehouse is not the deal plant (${plants.join(',')})`,
+          });
+          toClear.push(lineItem);
+        } else {
+          selections.push({
+            lineItem, storageLocation: parsed.location, plants: linePlants,
+          });
+        }
+      }
+
+      if (warnings.length > 0) {
+        this.logger.warn?.({
+          msg: 'S4 line item prices: selected warehouse lines not served',
+          tenantKey,
+          dealId,
+          warnings: warnings.map(({ code, lineItemId, value }) => ({ code, lineItemId, value })),
+        });
+      }
+
+      for (const lineItem of toClear) {
+        const names = Object.keys(clearedProperties).filter((name) => !writable || writable.has(name));
+
+        lineItem.warehouseStockProperties = {
+          ...(lineItem.warehouseStockProperties ?? {}),
+          ...Object.fromEntries(names.map((name) => [name, clearedProperties[name]])),
+        };
+      }
+
+      if (selections.length === 0) {
+        return { warnings, plants, lineCount: 0 };
+      }
+
+      const readPlants = [...new Set(selections.flatMap((entry) => entry.plants))];
       const storageLocations = [...new Set(selections.map((entry) => entry.storageLocation))];
       const itemCodes = [...new Set(selections.map((entry) => entry.lineItem.itemCode))];
       // Plain object en lugar de Map: el grabador serializa la respuesta al audit.
@@ -237,15 +305,15 @@ export class SyncS4LineItemPricesByPriceList {
           target: 'sap',
           method: 'GET',
           path: '/API_MATERIAL_STOCK_SRV/A_MatlStkInAcctMod',
-          params: { plants: plants.join(','), storageLocations: storageLocations.join(','), materials: itemCodes.join(',') },
+          params: { plants: readPlants.join(','), storageLocations: storageLocations.join(','), materials: itemCodes.join(',') },
         },
         async () => Object.fromEntries(await this.selectedWarehouseStockResolver.resolveStock({
-          sapConfig, plants, storageLocations, itemCodes,
+          sapConfig, plants: readPlants, storageLocations, itemCodes,
         }))
       )));
 
-      for (const { lineItem, storageLocation } of selections) {
-        const total = plants.reduce((sum, plant) => sum + (stock.get(buildSelectedWarehouseStockKey({
+      for (const { lineItem, storageLocation, plants: linePlants } of selections) {
+        const total = linePlants.reduce((sum, plant) => sum + (stock.get(buildSelectedWarehouseStockKey({
           material: lineItem.itemCode, plant, storageLocation,
         })) ?? 0), 0);
 
@@ -255,13 +323,13 @@ export class SyncS4LineItemPricesByPriceList {
         };
       }
 
-      const audit = { warnings: [], plants, lineCount: selections.length };
+      const audit = { warnings, plants: readPlants, lineCount: selections.length };
 
       if (config.batchExpiry && this.selectedWarehouseBatchResolver) {
         audit.batchExpiry = await this.attachSelectedWarehouseBatchExpiry({
           batchConfig: config.batchExpiry,
           selections,
-          plants,
+          plants: readPlants,
           writable,
           callRecorder,
           sapConfig,
@@ -335,17 +403,24 @@ export class SyncS4LineItemPricesByPriceList {
         }
       );
 
-      const lookup = createSelectedWarehouseBatchLookup({
-        stockRows: rows.stockRows,
-        batchRows: rows.batchRows,
-        plants,
-        config: batchConfig,
-        now: this.dateProvider(),
-      });
-      const computed = selections.map(({ lineItem, storageLocation }) => ({
+      const now = this.dateProvider();
+      // A line may be scoped to a single plant (PLANT-LOCATION value): one lookup per plant set.
+      const lookups = new Map();
+      const lookupFor = (linePlants = plants) => {
+        const lookupKey = linePlants.join(',');
+
+        if (!lookups.has(lookupKey)) {
+          lookups.set(lookupKey, createSelectedWarehouseBatchLookup({
+            stockRows: rows.stockRows, batchRows: rows.batchRows, plants: linePlants, config: batchConfig, now,
+          }));
+        }
+
+        return lookups.get(lookupKey);
+      };
+      const computed = selections.map(({ lineItem, storageLocation, plants: linePlants }) => ({
         lineItem,
         properties: Object.fromEntries(Object.entries(projectSelectedWarehouseBatchProperties({
-          batches: lookup(lineItem.itemCode, storageLocation),
+          batches: lookupFor(linePlants)(lineItem.itemCode, storageLocation),
           config: batchConfig,
         })).filter(([name]) => !skipped.includes(name))),
       }));
