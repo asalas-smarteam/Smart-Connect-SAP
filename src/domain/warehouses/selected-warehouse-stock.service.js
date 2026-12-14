@@ -7,8 +7,10 @@
 //       isActive: true,                              // strict boolean, opt-in
 //       selectedWarehouseProperty: '<line item property holding the storage location code>',
 //       stockProperty: '<line item property that receives the stock>',
-//       plantBySalesOrganization: { '<salesOrg>': '<plant>' | ['<plant>', ...] }   // optional
+//       plantBySalesOrganization: { '<salesOrg>': '<plant>' | ['<plant>', ...] },  // optional
+//       batchExpiry: { isActive: true, stockTypes?, horizonDays?, includeExpired?, properties? }  // optional
 //   } }
+import { normalizeSelectedWarehouseBatchConfig } from '#domain/batches/selected-warehouse-batch.service.js';
 import { normalizeS4StockTypes, buildS4StockIndex } from './strategies/s4-plant-storage-location.strategy.js';
 import { QUANTITY_DECIMALS } from './warehouse-stock-strategy.constants.js';
 
@@ -67,11 +69,15 @@ export function normalizeSelectedWarehouseStockConfig(rawValue) {
     return null;
   }
 
+  const batchExpiry = normalizeSelectedWarehouseBatchConfig(rawValue.batchExpiry);
+
   return {
     isActive: true,
     selectedWarehouseProperty,
     stockProperty,
     plantBySalesOrganization: normalizePlantMap(rawValue.plantBySalesOrganization),
+    // Only present when active, so a config without it keeps its previous shape.
+    ...(batchExpiry ? { batchExpiry } : {}),
   };
 }
 

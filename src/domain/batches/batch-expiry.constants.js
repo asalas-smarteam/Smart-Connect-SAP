@@ -40,8 +40,19 @@ export const DEFAULT_HORIZON_DAYS = 90;
 // puede vender, asi que mostrarlo bajo "aprovecha a venderlo" seria enganoso.
 export const DEFAULT_BATCH_STOCK_TYPES = Object.freeze(['01']);
 
+// Line item properties written by the "selected warehouse" batch expiry feature (the `batchExpiry`
+// block of the s4SelectedWarehouseStock config). Keys are the logical roles, values the default
+// HubSpot internal names; each one can be overridden in `batchExpiry.properties`.
+export const SELECTED_WAREHOUSE_BATCH_DEFAULT_PROPERTIES = Object.freeze({
+  nextBatch: 'lote_proximo_vencer',
+  nextExpiryDate: 'fecha_vencimiento_proxima',
+  daysToExpiry: 'dias_para_vencer',
+  batchDetail: 'lotes_detalle',
+});
+
 export default {
   BATCH_EXPIRY_CONFIG_KEY,
+  SELECTED_WAREHOUSE_BATCH_DEFAULT_PROPERTIES,
   BATCH_SOURCE_STRATEGIES,
   BATCH_PROJECTION_STRATEGIES,
   DEFAULT_BATCH_SOURCE,
