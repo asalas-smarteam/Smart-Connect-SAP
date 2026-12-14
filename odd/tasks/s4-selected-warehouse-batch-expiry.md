@@ -21,8 +21,8 @@ without ever breaking the price flow.
 
 Route: delegated direct, single writer; each task test-first.
 
-- [x] B1 Domain: config normalizer (`batchExpiry`), batch lookup scoped to the selected warehouse, line item projection, constants. RED: new suite failed on a missing module. GREEN: `tests/unit/domain` 66 suites passed. Commit: see B1 below.
-- [ ] B2 Infrastructure: `S4SelectedWarehouseBatchAdapter` (one stock read per run, one chunked batch master read).
+- [x] B1 Domain: config normalizer (`batchExpiry`), batch lookup scoped to the selected warehouse, line item projection, constants. RED: new suite failed on a missing module. GREEN: `tests/unit/domain` 66 suites passed. Commit bbe9a57.
+- [x] B2 Infrastructure: `S4SelectedWarehouseBatchAdapter` (one stock read per run, one chunked batch master read for the batch managed materials). Tests written before the code, but the RED run was not captured separately; GREEN: 5 tests passed. Commit: see git log (`feat(s4): read stock batches and batch master dates for the selected warehouse`).
 - [ ] B3 Use case + composition wiring + audit + tests.
 - [ ] B4 Docs closure and final verification.
 
