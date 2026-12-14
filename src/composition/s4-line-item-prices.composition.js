@@ -11,6 +11,7 @@ import { getWebhookFailureNotificationConfig } from '#infrastructure/config/webh
 import logger from '#infrastructure/logger/logger.js';
 import S4LineItemStockAdapter from '#infrastructure/sap/products/S4LineItemStockAdapter.js';
 import S4SelectedWarehouseStockAdapter from '#infrastructure/sap/products/S4SelectedWarehouseStockAdapter.js';
+import S4SelectedWarehouseBatchAdapter from '#infrastructure/sap/products/S4SelectedWarehouseBatchAdapter.js';
 import SelectedWarehouseStockConfigRepository from '#infrastructure/config/SelectedWarehouseStockConfigRepository.js';
 import syncLogAdapter from '#infrastructure/sync/SyncLogAdapter.js';
 import requestTenantModelsAdapter from '#infrastructure/tenants/RequestTenantModelsAdapter.js';
@@ -66,6 +67,8 @@ export function buildSyncS4LineItemPrices({
     // are no-ops for tenants without it). Explicit for the same reason as the pieces above.
     selectedWarehouseConfigRepository: new SelectedWarehouseStockConfigRepository(),
     selectedWarehouseStockResolver: new S4SelectedWarehouseStockAdapter(),
+    // Batch expiry of the selected warehouse (opt-in via `batchExpiry` inside that same config).
+    selectedWarehouseBatchResolver: new S4SelectedWarehouseBatchAdapter(),
     logger,
   });
 }

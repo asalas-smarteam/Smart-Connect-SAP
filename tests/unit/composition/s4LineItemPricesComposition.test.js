@@ -9,6 +9,7 @@ import { S4PriceListLineItemPriceWebhookService } from '../../../src/infrastruct
 import lineItemPriceWebhookPayloadAdapter from '../../../src/infrastructure/webhook/LineItemPriceWebhookPayloadAdapter.js';
 import { S4LineItemStockAdapter } from '../../../src/infrastructure/sap/products/S4LineItemStockAdapter.js';
 import { S4SelectedWarehouseStockAdapter } from '../../../src/infrastructure/sap/products/S4SelectedWarehouseStockAdapter.js';
+import { S4SelectedWarehouseBatchAdapter } from '../../../src/infrastructure/sap/products/S4SelectedWarehouseBatchAdapter.js';
 import { SelectedWarehouseStockConfigRepository } from '../../../src/infrastructure/config/SelectedWarehouseStockConfigRepository.js';
 import { buildLineItemPriceControllerDependencies } from '../../../src/composition/line-item-prices.composition.js';
 
@@ -54,6 +55,13 @@ describe('s4-line-item-prices.composition', () => {
     expect(useCase.selectedWarehouseConfigRepository).toBeInstanceOf(SelectedWarehouseStockConfigRepository);
     expect(useCase.selectedWarehouseStockResolver).toBeInstanceOf(S4SelectedWarehouseStockAdapter);
     expect(typeof useCase.selectedWarehouseStockResolver.resolveStock).toBe('function');
+  });
+
+  it('wires the selected-warehouse batch expiry resolver', () => {
+    const useCase = buildSyncS4LineItemPrices();
+
+    expect(useCase.selectedWarehouseBatchResolver).toBeInstanceOf(S4SelectedWarehouseBatchAdapter);
+    expect(typeof useCase.selectedWarehouseBatchResolver.resolveBatchRows).toBe('function');
   });
 
   it('the property filter lists the line_item object type properties with the received token', async () => {
