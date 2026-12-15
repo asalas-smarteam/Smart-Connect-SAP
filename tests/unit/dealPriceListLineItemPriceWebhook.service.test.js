@@ -36,6 +36,7 @@ function buildTenantModels() {
     LineItemPriceWebhookEvent: {
       findOne: jest.fn().mockReturnValue(leanResult(null)),
       create: jest.fn().mockResolvedValue({ _id: 'event-1' }),
+      findOneAndUpdate: jest.fn().mockReturnValue({ lean: jest.fn().mockResolvedValue(null) }),
       updateOne: jest.fn().mockResolvedValue({ acknowledged: true }),
     },
     Configuration: {},
@@ -291,5 +292,160 @@ describe('DealPriceListLineItemPriceWebhookService', () => {
 
     expect(result.meta.reason).toBe('unsupported_event');
     expect(syncDealLineItemPrices.execute).not.toHaveBeenCalled();
+  });
+
+  describe('retry of a failed event', () => {
+    const options = (tenantModels) => ({
+      tenantModels,
+      tenant: {},
+      tenantKey: 'tenant_1',
+      strategyConfig: STRATEGY_CONFIG,
+    });
+    const claimResult = (value) => ({ lean: jest.fn().mockResolvedValue(value) });
+    const duplicateError = () => Object.assign(new Error('E11000 duplicate key'), { code: 11000 });
+
+    it('claims the failed association record instead of creating a new one', async () => {
+      const { service, syncDealLineItemPrices } = buildService();
+      const tenantModels = buildTenantModels();
+      const Event = tenantModels.LineItemPriceWebhookEvent;
+      Event.findOneAndUpdate.mockReturnValueOnce(claimResult({ _id: 'failed-1' }));
+
+      const result = await service.preparePayload(buildAssociationPayload(), options(tenantModels));
+
+      expect(Event.findOneAndUpdate).toHaveBeenCalledWith(
+        {
+          'payload.eventId': 100,
+          'payload.subscriptionId': 200,
+          'payload.portalId': 300,
+          'payload.appId': 400,
+          'payload.occurredAt': 1783002936606,
+          'payload.fromObjectId': 'deal-1',
+          isSend: false,
+          errorMessage: { $ne: null },
+        },
+        { $set: { errorMessage: null, dealId: 'deal-1' } },
+        expect.anything()
+      );
+      expect(Event.create).not.toHaveBeenCalled();
+      expect(syncDealLineItemPrices.execute).toHaveBeenCalledTimes(1);
+      expect(Event.updateOne).toHaveBeenCalledWith(
+        { _id: 'failed-1' },
+        { $set: { isSend: true, errorMessage: null } }
+      );
+      expect(result.executionId).toBe('failed-1');
+      expect(result.meta.handled).toBe(true);
+    });
+
+    it('does not debounce a retry against its own previous failed record', async () => {
+      const { service } = buildService();
+      const tenantModels = buildTenantModels();
+      const Event = tenantModels.LineItemPriceWebhookEvent;
+      Event.findOneAndUpdate.mockReturnValueOnce(claimResult({ _id: 'failed-1' }));
+
+      await service.preparePayload(buildAssociationPayload(), options(tenantModels));
+
+      const debounceOrder = Event.findOne.mock.invocationCallOrder[1];
+      expect(debounceOrder).toBeLessThan(Event.findOneAndUpdate.mock.invocationCallOrder[0]);
+      expect(Event.findOne.mock.calls[1][0]).toMatchObject({ dealId: 'deal-1', errorMessage: null });
+    });
+
+    it('claims with the propertyChange filter for deal and line item property changes', async () => {
+      const dealTenantModels = buildTenantModels();
+      dealTenantModels.LineItemPriceWebhookEvent.findOneAndUpdate
+        .mockReturnValueOnce(claimResult({ _id: 'failed-2' }));
+      await buildService().service.preparePayload(
+        buildDealPropertyChangePayload(),
+        options(dealTenantModels)
+      );
+
+      expect(dealTenantModels.LineItemPriceWebhookEvent.findOneAndUpdate).toHaveBeenCalledWith(
+        {
+          'payload.objectId': 'deal-1',
+          'payload.sourceId': 'userId:1',
+          'payload.propertyValue': '6',
+          'payload.occurredAt': 1783002936700,
+          isSend: false,
+          errorMessage: { $ne: null },
+        },
+        { $set: { errorMessage: null, dealId: 'deal-1' } },
+        expect.anything()
+      );
+      expect(dealTenantModels.LineItemPriceWebhookEvent.create).not.toHaveBeenCalled();
+
+      const lineTenantModels = buildTenantModels();
+      lineTenantModels.LineItemPriceWebhookEvent.findOneAndUpdate
+        .mockReturnValueOnce(claimResult({ _id: 'failed-3' }));
+      mockHubspotGet.mockResolvedValueOnce({
+        id: 'line-1',
+        associations: { deals: { results: [{ id: 'deal-9' }] } },
+      });
+      await buildService().service.preparePayload(
+        buildLineItemPropertyChangePayload(),
+        options(lineTenantModels)
+      );
+
+      expect(lineTenantModels.LineItemPriceWebhookEvent.findOneAndUpdate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          'payload.objectId': 'line-1',
+          'payload.propertyValue': '5',
+          isSend: false,
+          errorMessage: { $ne: null },
+        }),
+        { $set: { errorMessage: null, dealId: 'deal-9' } },
+        expect.anything()
+      );
+      expect(lineTenantModels.LineItemPriceWebhookEvent.create).not.toHaveBeenCalled();
+    });
+
+    it('still skips an in-flight or sent record as duplicate without claiming', async () => {
+      const { service, syncDealLineItemPrices } = buildService();
+      const tenantModels = buildTenantModels();
+      const Event = tenantModels.LineItemPriceWebhookEvent;
+      Event.findOne = jest.fn().mockReturnValueOnce(leanResult({ _id: 'in-flight' }));
+
+      const result = await service.preparePayload(buildAssociationPayload(), options(tenantModels));
+
+      expect(result.meta.reason).toBe('duplicate_event');
+      expect(Event.findOneAndUpdate).not.toHaveBeenCalled();
+      expect(syncDealLineItemPrices.execute).not.toHaveBeenCalled();
+    });
+
+    it('falls back to claiming when create hits E11000 and the record is a failed one', async () => {
+      const { service, syncDealLineItemPrices } = buildService();
+      const tenantModels = buildTenantModels();
+      const Event = tenantModels.LineItemPriceWebhookEvent;
+      Event.create.mockRejectedValueOnce(duplicateError());
+      Event.findOneAndUpdate
+        .mockReturnValueOnce(claimResult(null))
+        .mockReturnValueOnce(claimResult({ _id: 'failed-4' }));
+
+      const result = await service.preparePayload(buildAssociationPayload(), options(tenantModels));
+
+      expect(Event.findOneAndUpdate).toHaveBeenCalledTimes(2);
+      expect(syncDealLineItemPrices.execute).toHaveBeenCalledTimes(1);
+      expect(result.executionId).toBe('failed-4');
+    });
+
+    it('returns duplicate_event when create hits E11000 and nothing can be claimed', async () => {
+      const { service, syncDealLineItemPrices } = buildService();
+      const tenantModels = buildTenantModels();
+      const Event = tenantModels.LineItemPriceWebhookEvent;
+      Event.create.mockRejectedValueOnce(duplicateError());
+
+      const result = await service.preparePayload(buildDealPropertyChangePayload(), options(tenantModels));
+
+      expect(result.meta.reason).toBe('duplicate_event');
+      expect(syncDealLineItemPrices.execute).not.toHaveBeenCalled();
+    });
+
+    it('rethrows a non-duplicate create error', async () => {
+      const { service } = buildService();
+      const tenantModels = buildTenantModels();
+      tenantModels.LineItemPriceWebhookEvent.create.mockRejectedValueOnce(new Error('mongo down'));
+
+      await expect(
+        service.preparePayload(buildAssociationPayload(), options(tenantModels))
+      ).rejects.toThrow('mongo down');
+    });
   });
 });
