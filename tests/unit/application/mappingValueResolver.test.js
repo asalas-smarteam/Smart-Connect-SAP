@@ -549,3 +549,99 @@ describe('buildMappedProperties — phoneNormalization del tenant', () => {
     expect(properties.mobilephone).toBe('+506 3192 3094');
   });
 });
+
+describe('buildMappedProperties — excludeValues per mapping', () => {
+  const roleRows = (...codes) => codes.map((code) => ({ BusinessPartnerRole: code }));
+  const record = (...codes) => ({
+    BusinessPartner: '100051',
+    to_BusinessPartnerRole: roleRows(...codes),
+  });
+  const roleMapping = (excludeValues) => ({
+    _id: 1,
+    sourceField: 'to_BusinessPartnerRole.BusinessPartnerRole',
+    targetField: 'role',
+    isActive: true,
+    ...(typeof excludeValues === 'undefined' ? {} : { excludeValues }),
+  });
+  const modes = [
+    ['legacy mode', null],
+    ['scan mode', { enabled: true }],
+  ];
+
+  describe.each(modes)('%s', (_label, fallbackConfig) => {
+    const run = (input, mappings) => buildMappedProperties({ input, mappings, fallbackConfig });
+
+    it('skips an excluded first row and uses the next one', () => {
+      expect(run(record('ROLE_X', 'ROLE_A'), [roleMapping(['ROLE_X'])]).role).toBe('ROLE_A');
+    });
+
+    it('keeps the order when the excluded row is not first', () => {
+      expect(run(record('ROLE_A', 'ROLE_X'), [roleMapping(['ROLE_X'])]).role).toBe('ROLE_A');
+    });
+
+    it('resolves to null (not an empty string) when every row is excluded', () => {
+      const properties = run(record('ROLE_X'), [roleMapping(['ROLE_X'])]);
+
+      expect(Object.prototype.hasOwnProperty.call(properties, 'role')).toBe(true);
+      expect(properties.role).toBeNull();
+    });
+
+    it('still emits the excluded value when the option is absent', () => {
+      expect(run(record('ROLE_X', 'ROLE_A'), [roleMapping()]).role).toBe('ROLE_X');
+    });
+
+    it('does not affect another mapping over the same record', () => {
+      const mappings = [
+        roleMapping(['ROLE_X']),
+        { _id: 2, sourceField: 'to_BusinessPartnerRole.BusinessPartnerRole', targetField: 'other_role', isActive: true },
+      ];
+      const properties = run(record('ROLE_X', 'ROLE_A'), mappings);
+
+      expect(properties.role).toBe('ROLE_A');
+      expect(properties.other_role).toBe('ROLE_X');
+    });
+
+    it('returns null for a scalar source whose value is excluded', () => {
+      const mappings = [{ _id: 1, sourceField: 'BusinessPartner', targetField: 'bp', isActive: true, excludeValues: ['100051'] }];
+
+      expect(run(record('ROLE_A'), mappings).bp).toBeNull();
+    });
+
+    it.each([[[]], ['x'], [[null, '']], [{}], [null]])(
+      'behaves like no option for invalid value %j',
+      (invalid) => {
+        expect(run(record('ROLE_X', 'ROLE_A'), [roleMapping(invalid)]).role).toBe('ROLE_X');
+      },
+    );
+
+    it('compares trimmed values', () => {
+      expect(run(record(' ROLE_X ', 'ROLE_A'), [roleMapping(['ROLE_X'])]).role).toBe('ROLE_A');
+      expect(run(record('ROLE_X', 'ROLE_A'), [roleMapping([' ROLE_X '])]).role).toBe('ROLE_A');
+    });
+  });
+
+  it('applies the configured priority among the remaining rows in scan mode', () => {
+    const fallbackConfig = {
+      enabled: true,
+      collectionPriority: {
+        to_BusinessPartnerRole: { field: 'BusinessPartnerRole', order: ['ROLE_X', 'ROLE_B', 'ROLE_A'] },
+      },
+    };
+    const properties = buildMappedProperties({
+      input: record('ROLE_A', 'ROLE_X', 'ROLE_B'),
+      mappings: [roleMapping(['ROLE_X'])],
+      fallbackConfig,
+    });
+
+    expect(properties.role).toBe('ROLE_B');
+  });
+
+  it('does not mutate the shared mapping list or leak the option to later mappings', () => {
+    const mappings = [
+      roleMapping(['ROLE_X']),
+      { _id: 2, sourceField: 'to_BusinessPartnerRole.BusinessPartnerRole', targetField: 'later', isActive: true },
+    ];
+
+    expect(buildMappedProperties({ input: record('ROLE_X'), mappings }).later).toBe('ROLE_X');
+  });
+});

@@ -221,18 +221,56 @@ function orderByPriority(items, rule) {
     .map(({ item }) => item);
 }
 
+// Per-mapping option: values that must never be emitted for one target. Only a
+// non-empty array counts; entries are coerced to trimmed non-empty strings.
+// Anything else means "no exclusion" and keeps the historical behaviour.
+export function normalizeExcludeValues(raw) {
+  if (!Array.isArray(raw)) {
+    return null;
+  }
+
+  const values = raw
+    .filter((entry) => entry !== null && typeof entry !== 'undefined')
+    .map((entry) => String(entry).trim())
+    .filter((entry) => entry !== '');
+
+  return values.length > 0 ? new Set(values) : null;
+}
+
+function isExcludedValue(value, excluded) {
+  return Boolean(excluded)
+    && value !== null
+    && typeof value !== 'undefined'
+    && excluded.has(String(value).trim());
+}
+
 function walk(current, segments, options, navProperty) {
   if (current === null || typeof current === 'undefined') {
     return null;
   }
 
   if (Array.isArray(current)) {
-    if (!options.scanCollections) {
-      // Legacy behaviour: blindly the first row, even when it is blank.
-      return walk(current[0], segments, options, navProperty);
+    let rows = current;
+
+    // Exclusion runs BEFORE the row is picked, so the next row can win. The probe
+    // resolves the rest of the path on each row with the exclusion disabled.
+    if (options.excludeValues?.size > 0) {
+      const probeOptions = { ...options, excludeValues: null };
+      rows = current.filter(
+        (item) => !isExcludedValue(walk(item, segments, probeOptions, navProperty), options.excludeValues),
+      );
+
+      if (rows.length === 0) {
+        return null;
+      }
     }
 
-    const ordered = orderByPriority(current, options.collectionPriority?.[navProperty]);
+    if (!options.scanCollections) {
+      // Legacy behaviour: blindly the first row, even when it is blank.
+      return walk(rows[0], segments, options, navProperty);
+    }
+
+    const ordered = orderByPriority(rows, options.collectionPriority?.[navProperty]);
 
     for (const item of ordered) {
       const value = walk(item, segments, options, navProperty);
@@ -270,7 +308,9 @@ export function resolveValueByPath(inputData, sourceField, options = {}) {
     return null;
   }
 
-  return walk(inputData, segments, options, null);
+  const value = walk(inputData, segments, options, null);
+
+  return isExcludedValue(value, options.excludeValues) ? null : value;
 }
 
 // Applies every active mapping to one record.
@@ -318,7 +358,11 @@ export function buildMappedProperties({
       continue;
     }
 
-    const value = resolveValueByPath(input, mapping.sourceField, options);
+    // Per-mapping copy: the exclusion must not leak into the other mappings.
+    const value = resolveValueByPath(input, mapping.sourceField, {
+      ...options,
+      excludeValues: normalizeExcludeValues(mapping.excludeValues),
+    });
 
     // Los campos de usuario se resuelven acá y no en el normalizador de abajo
     // porque no son una normalización de formato: el valor se REEMPLAZA por
