@@ -1,0 +1,138 @@
+import { findB1WarehouseInStock } from '#domain/warehouses/b1-selected-warehouse-stock.service.js';
+import { B1_SELECTED_WAREHOUSE_STOCK_WARNING_CODES } from '#domain/warehouses/b1-selected-warehouse-stock.constants.js';
+import { toNonEmptyString } from '#shared/utils/string.utils.js';
+
+const SAP_SELECT_FIELDS = ['ItemWarehouseInfoCollection'];
+
+// Writes the raw InStock of the warehouse chosen on a line item into one line-item property.
+// It never throws for SAP/HubSpot failures: it returns { error, warning } so the webhook layer
+// can answer an error response (HubSpot retries) while skips stay successful results.
+export class SyncSelectedWarehouseStock {
+  constructor({
+    credentialRepository,
+    sapPriceClient,
+    hubspotPriceClient,
+    logger = { warn: () => {} },
+  }) {
+    this.credentialRepository = credentialRepository;
+    this.sapPriceClient = sapPriceClient;
+    this.hubspotPriceClient = hubspotPriceClient;
+    this.logger = logger;
+  }
+
+  async execute({ lineItemId, config }, { tenantModels, tenant, tenantKey } = {}) {
+    const stockProperty = config?.stockProperty;
+    const selectorProperty = config?.selectedWarehouseProperty;
+    const id = toNonEmptyString(lineItemId);
+
+    if (config?.isActive !== true || !stockProperty || !selectorProperty || !id) {
+      return { skipped: true, reason: 'not_configured' };
+    }
+
+    let token;
+
+    try {
+      const hubspotCredentials = await this.credentialRepository.resolveHubspotCredentials({
+        tenantModels,
+        tenant,
+      });
+      token = await this.hubspotPriceClient.getAccessToken({ hubspotCredentials, tenantModels });
+
+      // The selector is read live: the webhook payload can be stale.
+      const lineItem = await this.hubspotPriceClient.fetchObject({
+        token,
+        objectType: 'line_items',
+        objectId: id,
+        properties: ['hs_sku', selectorProperty],
+      });
+      const warehouseCode = toNonEmptyString(lineItem?.properties?.[selectorProperty]);
+
+      if (!warehouseCode) {
+        await this.#write({ token, id, stockProperty, value: '', tenantKey });
+        return { written: '', lineItemId: id };
+      }
+
+      const itemCode = toNonEmptyString(lineItem?.properties?.hs_sku);
+
+      if (!itemCode) {
+        throw new Error(`Line item ${id} has no hs_sku to resolve its SAP item`);
+      }
+
+      const sapCredentials = await this.credentialRepository.resolveSapCredentials({
+        tenantModels,
+        hubspotCredentials,
+      });
+      const sapCredentialsData = typeof sapCredentials?.toObject === 'function'
+        ? sapCredentials.toObject()
+        : sapCredentials;
+      const sapItemData = await this.sapPriceClient.fetchItemPrices({
+        sapConfig: { ...sapCredentialsData, tenantKey },
+        itemCode,
+        tenantKey,
+        selectFields: SAP_SELECT_FIELDS,
+      });
+      const { found, inStock } = findB1WarehouseInStock(
+        sapItemData?.ItemWarehouseInfoCollection,
+        warehouseCode,
+      );
+
+      if (!found) {
+        this.logger.warn({
+          msg: 'Selected warehouse not found on the SAP item; clearing stock',
+          code: B1_SELECTED_WAREHOUSE_STOCK_WARNING_CODES.NOT_IN_ITEM,
+          tenantKey,
+          lineItemId: id,
+          itemCode,
+          warehouseCode,
+        });
+        await this.#write({ token, id, stockProperty, value: '', tenantKey });
+        return {
+          written: '',
+          lineItemId: id,
+          warning: B1_SELECTED_WAREHOUSE_STOCK_WARNING_CODES.NOT_IN_ITEM,
+        };
+      }
+
+      const value = String(inStock);
+      await this.#write({ token, id, stockProperty, value, tenantKey });
+      return { written: value, lineItemId: id };
+    } catch (error) {
+      this.logger.warn({
+        msg: 'Selected warehouse stock sync failed',
+        code: B1_SELECTED_WAREHOUSE_STOCK_WARNING_CODES.FAILED,
+        tenantKey,
+        lineItemId: id,
+        error: error?.message,
+      });
+      await this.#clearBestEffort({ token, id, stockProperty, tenantKey });
+      return {
+        lineItemId: id,
+        warning: B1_SELECTED_WAREHOUSE_STOCK_WARNING_CODES.FAILED,
+        error,
+      };
+    }
+  }
+
+  async #write({ token, id, stockProperty, value, tenantKey }) {
+    await this.hubspotPriceClient.updateLineItemProperties({
+      token,
+      lineItemId: id,
+      properties: { [stockProperty]: value },
+      tenantKey,
+    });
+  }
+
+  async #clearBestEffort({ token, id, stockProperty, tenantKey }) {
+    if (!token) {
+      return;
+    }
+
+    try {
+      await this.#write({ token, id, stockProperty, value: '', tenantKey });
+    } catch {
+      // Best effort: the original failure is what gets reported.
+    }
+  }
+}
+
+export default SyncSelectedWarehouseStock;

@@ -202,6 +202,37 @@ export class HubspotLineItemPriceClient {
     };
   }
 
+  // Writes only the given properties of one line item. updateLineItems cannot be reused:
+  // it always writes price and quantity.
+  async updateLineItemProperties({ token, lineItemId, properties, tenantKey }) {
+    const batchPayload = {
+      inputs: [{ id: String(lineItemId), properties: { ...properties } }],
+    };
+
+    const response = await runWithRetry(
+      () => hubspotClient.batchUpdateLineItems(token, batchPayload),
+      {
+        retries: 1,
+        delayMs: 500,
+        onError: async (error, attempt) => {
+          logger.warn({
+            msg: 'HubSpot line item properties update failed',
+            tenantKey,
+            lineItemId,
+            attempt: attempt + 1,
+            error: error.message,
+            status: error?.details?.status ?? error?.response?.status ?? null,
+          });
+        },
+      }
+    );
+
+    return {
+      payload: batchPayload,
+      response,
+    };
+  }
+
   // callRecorder: the audit recorder created (per webhook call) by SyncLineItemPrices. It is
   // an application-layer concept, so this client cannot import its noop default -- the
   // transparent inline default below keeps this method usable standalone (e.g. the

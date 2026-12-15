@@ -7,7 +7,13 @@ import TenantLineItemPriceConfigRepository from '#infrastructure/repositories/Te
 import logger from '#infrastructure/logger/logger.js';
 import syncLogAdapter from '#infrastructure/sync/SyncLogAdapter.js';
 import requestTenantModelsAdapter from '#infrastructure/tenants/RequestTenantModelsAdapter.js';
-import lineItemPriceWebhookPayloadAdapter from '#infrastructure/webhook/LineItemPriceWebhookPayloadAdapter.js';
+import { LineItemPriceWebhookPayloadAdapter } from '#infrastructure/webhook/LineItemPriceWebhookPayloadAdapter.js';
+import { SelectedWarehouseStockWebhookService } from '#infrastructure/webhook/selectedWarehouseStockWebhook.service.js';
+import SyncSelectedWarehouseStock from '#application/use-cases/SyncSelectedWarehouseStock.js';
+import B1SelectedWarehouseStockConfigRepository from '#infrastructure/config/B1SelectedWarehouseStockConfigRepository.js';
+import { buildNotifySelectedWarehouseStockFailure } from '#infrastructure/hubspot/selectedWarehouseStockFailureNotifier.service.js';
+import { getWebhookFailureNotificationConfig } from '#infrastructure/config/webhookFailureNotification.config.js';
+import * as hubspotClient from '#infrastructure/hubspot/hubspotClient.js';
 import {
   buildErrorResponseSnapshot,
   buildLineItemPriceAudit,
@@ -36,9 +42,35 @@ export function buildSyncLineItemPrices({
   });
 }
 
+export function buildSelectedWarehouseStockWebhookService() {
+  return new SelectedWarehouseStockWebhookService({
+    configRepository: new B1SelectedWarehouseStockConfigRepository(),
+    syncSelectedWarehouseStock: new SyncSelectedWarehouseStock({
+      credentialRepository: new TenantLineItemPriceConfigRepository(),
+      sapPriceClient: new SapLineItemPriceClient(),
+      hubspotPriceClient: new HubspotLineItemPriceClient(),
+      logger,
+    }),
+    notifyFailure: buildNotifySelectedWarehouseStockFailure({
+      hubspotClient,
+      getWebhookFailureNotificationConfig,
+      logger,
+    }),
+    log: logger,
+  });
+}
+
+// The adapter only consults the selected-warehouse service for events the price strategy
+// already discards as unsupported, so the other webhook paths are unchanged.
+export function buildLineItemPriceWebhookPayloadAdapter() {
+  return new LineItemPriceWebhookPayloadAdapter({
+    selectedWarehouseStockService: buildSelectedWarehouseStockWebhookService(),
+  });
+}
+
 export function buildLineItemPriceControllerDependencies({
   tenantModelsResolver = requestTenantModelsAdapter,
-  webhookPayload = lineItemPriceWebhookPayloadAdapter,
+  webhookPayload = buildLineItemPriceWebhookPayloadAdapter(),
   syncLogGateway = syncLogAdapter,
   syncLineItemPrices,
 } = {}) {

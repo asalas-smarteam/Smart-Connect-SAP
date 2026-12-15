@@ -273,3 +273,12 @@ Qué listas desplegables de HubSpot se llenan con datos maestros de SAP B1, y de
       }
     ]
 }}
+
+Detalle: selectedWarehouseStock
+Muestra en una sola propiedad del line item el stock (`InStock` crudo de SAP B1, sin sumar ni transformar) de la bodega que el asesor elige en una lista desplegable. Solo B1. Cuando cambia la propiedad `selectedWarehouseProperty` desde la interfaz de HubSpot, el webhook consulta el item en SAP y escribe el número en `stockProperty`; si se borra la selección, la propiedad se limpia (nunca se escribe 0). Es un evento que la estrategia de precios descarta como no soportado, así que los flujos de precios no cambian. Si SAP falla, el webhook responde error para que HubSpot reintente, se limpia `stockProperty` y se deja una nota en el negocio (respeta `requireMessageHS`). Apagado (`isActive` distinto de `true`), ausente o con una propiedad vacía: no hay llamadas extra a SAP ni escrituras. La suscripción `line_item.propertyChange` de la propiedad selectora se crea en la app de HubSpot después de desplegar y antes de activar. Las opciones de la lista salen de `dropdownOptionsSync` (fuente `/Warehouses`).
+
+{ "key": "selectedWarehouseStock", "value": {
+    "isActive": true,
+    "selectedWarehouseProperty": "bodega_seleccionada",
+    "stockProperty": "stock"
+}}
