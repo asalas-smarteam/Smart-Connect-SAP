@@ -39,6 +39,7 @@ function buildDeps({
   lineItems = { 'line-1': { hs_sku: 'A0001', quantity: '2' } },
   itemPricesBySku = { A0001: ITEM_PRICES },
   defaultPriceList = 4,
+  unreadable = {},
 } = {}) {
   const credentialRepository = {
     resolveHubspotCredentials: jest.fn().mockResolvedValue({ clientConfigId: 'cfg-1' }),
@@ -64,13 +65,49 @@ function buildDeps({
           properties: dealProperties,
           associations: {
             line_items: {
-              results: Object.keys(lineItems).map((id) => ({ id })),
+              results: [...Object.keys(lineItems), ...Object.keys(unreadable)].map((id) => ({ id })),
             },
           },
         };
       }
 
       return { id: objectId, properties: lineItems[objectId] };
+    }),
+    // Mirrors the tolerant reader: never throws per line, reports failures instead.
+    readLineItems: jest.fn().mockImplementation(async ({ lineItemIds, extraProperties = [] }) => {
+      const result = { lineItems: [], failures: [] };
+
+      lineItemIds.forEach((rawId) => {
+        const id = String(rawId);
+
+        if (unreadable[id]) {
+          result.failures.push({ id, stage: 'hubspot_read', ...unreadable[id] });
+          return;
+        }
+
+        const properties = lineItems[id] || {};
+
+        if (!properties.hs_sku) {
+          result.failures.push({
+            id,
+            stage: 'hubspot_read',
+            reason: 'line item has no hs_sku',
+            status: null,
+            endpoint: null,
+          });
+          return;
+        }
+
+        result.lineItems.push({
+          id,
+          itemCode: properties.hs_sku,
+          quantity: properties.quantity ?? null,
+          properties,
+          ...Object.fromEntries(extraProperties.map((name) => [name, properties[name] ?? null])),
+        });
+      });
+
+      return result;
     }),
     updateLineItems: jest.fn().mockImplementation(async ({ enrichedLineItems }) => ({
       payload: { inputs: enrichedLineItems.map((item) => ({ id: item.id })) },
@@ -246,5 +283,84 @@ describe('SyncDealLineItemPricesByPriceList', () => {
       expect(error.syncLogWebhookErrors).toHaveLength(1);
       expect(deps.buildWebhookSyncErrorEntry).toHaveBeenCalled();
     }
+  });
+
+  describe('unreadable line items', () => {
+    const NOT_FOUND = {
+      reason: 'HubSpot GET failed: not found',
+      status: 404,
+      endpoint: '/crm/v3/objects/line_items/line-gone',
+    };
+
+    it('prices the readable lines and reports the unreadable one in meta', async () => {
+      const deps = buildDeps({
+        lineItems: {
+          'line-1': { hs_sku: 'A0001', quantity: '1' },
+          'line-2': { hs_sku: 'A0001', quantity: '2' },
+        },
+        unreadable: { 'line-gone': NOT_FOUND },
+      });
+      const useCase = new SyncDealLineItemPricesByPriceList(deps);
+
+      const result = await useCase.execute({ dealId: 'deal-1', strategyConfig: STRATEGY_CONFIG }, context);
+
+      expect(result.data.lineItems.map((item) => item.id)).toEqual(['line-1', 'line-2']);
+      expect(deps.hubspotPriceClient.updateLineItems).toHaveBeenCalledTimes(1);
+      expect(deps.hubspotPriceClient.readLineItems).toHaveBeenCalledWith(
+        expect.objectContaining({
+          token: 'token-1',
+          lineItemIds: ['line-1', 'line-2', 'line-gone'],
+          extraProperties: ['lista_de_precios'],
+        })
+      );
+      expect(result.meta.requestedCount).toBe(3);
+      expect(result.meta.unreadableCount).toBe(1);
+      expect(result.meta.unreadableLineItems).toEqual([
+        { id: 'line-gone', stage: 'hubspot_read', ...NOT_FOUND },
+      ]);
+      expect(deps.logger.warn).toHaveBeenCalledWith(
+        expect.objectContaining({ lineItemId: 'line-gone', status: 404 })
+      );
+    });
+
+    it('records a line without hs_sku as an unreadable line instead of aborting', async () => {
+      const deps = buildDeps({
+        lineItems: {
+          'line-1': { hs_sku: 'A0001', quantity: '1' },
+          'line-2': { quantity: '1' },
+        },
+      });
+      const useCase = new SyncDealLineItemPricesByPriceList(deps);
+
+      const result = await useCase.execute({ dealId: 'deal-1', strategyConfig: STRATEGY_CONFIG }, context);
+
+      expect(result.data.lineItems.map((item) => item.id)).toEqual(['line-1']);
+      expect(result.meta.unreadableLineItems).toEqual([
+        expect.objectContaining({ id: 'line-2', reason: 'line item has no hs_sku' }),
+      ]);
+    });
+
+    it('throws with lineItemFailures when every line is unreadable', async () => {
+      const deps = buildDeps({
+        lineItems: {},
+        unreadable: { 'line-gone': NOT_FOUND },
+      });
+      const useCase = new SyncDealLineItemPricesByPriceList(deps);
+
+      let thrown;
+      try {
+        await useCase.execute({ dealId: 'deal-1', strategyConfig: STRATEGY_CONFIG }, context);
+      } catch (error) {
+        thrown = error;
+      }
+
+      expect(thrown).toBeDefined();
+      expect(thrown.message).toContain('Deal has no readable line items');
+      expect(thrown.lineItemFailures).toEqual([
+        { id: 'line-gone', stage: 'hubspot_read', ...NOT_FOUND },
+      ]);
+      expect(thrown.syncLogWebhookErrors).toHaveLength(1);
+      expect(deps.hubspotPriceClient.updateLineItems).not.toHaveBeenCalled();
+    });
   });
 });
