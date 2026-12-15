@@ -64,6 +64,10 @@ async function resolveDocuments(query) {
 }
 
 function toMappingDto(mapping) {
+  const excludeValues = Array.isArray(mapping?.excludeValues) && mapping.excludeValues.length > 0
+    ? { excludeValues: Array.from(mapping.excludeValues) }
+    : {};
+
   return {
     id: mapping?.id ?? mapping?._id ?? null,
     sourceField: mapping?.sourceField ?? null,
@@ -75,6 +79,8 @@ function toMappingDto(mapping) {
     // Sin esto el DTO borraría la marca y buildMappedProperties nunca vería un
     // solo campo de usuario: este repositorio no le pasa los documentos crudos.
     userField: mapping?.userField === true,
+    // Whitelist entry: without it the resolver never sees the per-mapping option.
+    ...excludeValues,
   };
 }
 
