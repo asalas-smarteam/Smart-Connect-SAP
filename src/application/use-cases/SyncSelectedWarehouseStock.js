@@ -20,7 +20,9 @@ export class SyncSelectedWarehouseStock {
     this.logger = logger;
   }
 
-  async execute({ lineItemId, config }, { tenantModels, tenant, tenantKey } = {}) {
+  // `onlyWhenSelected`: a line item without a chosen warehouse is left untouched (no write), used
+  // when the event is not a change of the selector, such as the creation of the line item.
+  async execute({ lineItemId, config, onlyWhenSelected = false }, { tenantModels, tenant, tenantKey } = {}) {
     const stockProperty = config?.stockProperty;
     const selectorProperty = config?.selectedWarehouseProperty;
     const id = toNonEmptyString(lineItemId);
@@ -46,6 +48,10 @@ export class SyncSelectedWarehouseStock {
         properties: ['hs_sku', selectorProperty],
       });
       const warehouseCode = toNonEmptyString(lineItem?.properties?.[selectorProperty]);
+
+      if (!warehouseCode && onlyWhenSelected) {
+        return { skipped: true, reason: 'no_selection', lineItemId: id };
+      }
 
       if (!warehouseCode) {
         await this.#write({ token, id, stockProperty, value: '', tenantKey });

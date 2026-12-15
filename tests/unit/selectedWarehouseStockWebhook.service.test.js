@@ -196,4 +196,101 @@ describe('SelectedWarehouseStockWebhookService', () => {
       { $set: { isSend: true, errorMessage: null } }
     );
   });
+
+  describe('line_item.creation', () => {
+    const creation = (overrides = {}) => ({
+      objectId: 555,
+      eventId: 'evt-c1',
+      subscriptionType: 'line_item.creation',
+      changeSource: 'CRM_UI',
+      occurredAt: 1700000000500,
+      attemptNumber: 0,
+      ...overrides,
+    });
+
+    it('runs the use case asking only for a chosen selection and records the event', async () => {
+      const { service, syncSelectedWarehouseStock } = buildService();
+      const eventModel = buildEventModel();
+      const context = buildContext(eventModel);
+
+      const result = await service.preparePayload(creation(), context);
+
+      expect(syncSelectedWarehouseStock.execute).toHaveBeenCalledWith(
+        { lineItemId: '555', config: ACTIVE_CONFIG, onlyWhenSelected: true },
+        { tenantModels: context.tenantModels, tenant: context.tenant, tenantKey: 'tenant_1' }
+      );
+      expect(eventModel.create).toHaveBeenCalledWith(
+        expect.objectContaining({ payload: creation(), isSend: false, errorMessage: null })
+      );
+      expect(eventModel.updateOne).toHaveBeenCalledWith(
+        { _id: 'evt-doc-1' },
+        { $set: { isSend: true, errorMessage: null } }
+      );
+      expect(result.skip).toBe(true);
+      expect(result.meta).toEqual(expect.objectContaining({ handled: true, lineItemId: '555' }));
+    });
+
+    it('is not handled (null, no Mongo) when the config is off', async () => {
+      const { service, syncSelectedWarehouseStock } = buildService({ config: { isActive: false } });
+      const eventModel = buildEventModel();
+
+      const result = await service.preparePayload(creation(), buildContext(eventModel));
+
+      expect(result).toBeNull();
+      expect(syncSelectedWarehouseStock.execute).not.toHaveBeenCalled();
+      expect(eventModel.findOne).not.toHaveBeenCalled();
+      expect(eventModel.create).not.toHaveBeenCalled();
+    });
+
+    it('dedupes on object, subscription and occurrence', async () => {
+      const { service, syncSelectedWarehouseStock } = buildService();
+      const eventModel = buildEventModel({ duplicate: { _id: 'old' } });
+
+      const result = await service.preparePayload(creation(), buildContext(eventModel));
+
+      expect(eventModel.findOne).toHaveBeenCalledWith({
+        'payload.objectId': 555,
+        'payload.subscriptionType': 'line_item.creation',
+        'payload.occurredAt': 1700000000500,
+        $or: [{ isSend: true }, { errorMessage: null }],
+      });
+      expect(syncSelectedWarehouseStock.execute).not.toHaveBeenCalled();
+      expect(result.meta.reason).toBe('duplicate_event');
+    });
+
+    it('keeps the failure contract: error recorded, note attempted, error thrown', async () => {
+      const sapError = new Error('SAP exploded');
+      const { service, notifyFailure } = buildService({
+        useCaseResult: { lineItemId: '555', error: sapError },
+      });
+      const eventModel = buildEventModel();
+
+      await expect(
+        service.preparePayload(creation({ attemptNumber: 9 }), buildContext(eventModel))
+      ).rejects.toBe(sapError);
+
+      expect(eventModel.updateOne).toHaveBeenCalledWith(
+        { _id: 'evt-doc-1' },
+        { $set: { isSend: false, errorMessage: 'SAP exploded' } }
+      );
+      expect(notifyFailure).toHaveBeenCalledWith(
+        expect.objectContaining({ dealId: '999', lineItemId: '555', attemptNumber: 9 })
+      );
+    });
+
+    it('marks the event sent when the line item has no selection', async () => {
+      const { service } = buildService({
+        useCaseResult: { skipped: true, reason: 'no_selection', lineItemId: '555' },
+      });
+      const eventModel = buildEventModel();
+
+      const result = await service.preparePayload(creation(), buildContext(eventModel));
+
+      expect(result.meta.stockSkipped).toBe('no_selection');
+      expect(eventModel.updateOne).toHaveBeenCalledWith(
+        { _id: 'evt-doc-1' },
+        { $set: { isSend: true, errorMessage: null } }
+      );
+    });
+  });
 });
