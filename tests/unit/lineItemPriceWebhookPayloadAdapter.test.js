@@ -61,3 +61,78 @@ describe('LineItemPriceWebhookPayloadAdapter strategy dispatch', () => {
     expect(businessPartnerStrategy.preparePayload).not.toHaveBeenCalled();
   });
 });
+
+describe('LineItemPriceWebhookPayloadAdapter selected warehouse stock fall-through', () => {
+  const UNSUPPORTED = { skip: true, meta: { reason: 'unsupported_event' } };
+
+  function buildAdapter({ strategyResult, handled = null } = {}) {
+    const strategy = { preparePayload: jest.fn().mockResolvedValue(strategyResult) };
+    const selectedWarehouseStockService = {
+      preparePayload: jest.fn().mockResolvedValue(handled),
+    };
+    const adapter = new LineItemPriceWebhookPayloadAdapter({
+      strategyConfigRepository: {
+        getLineItemPriceStrategyConfig: jest.fn().mockResolvedValue({ strategy: 'x' }),
+      },
+      strategyFactory: { getStrategy: jest.fn().mockReturnValue(strategy) },
+      selectedWarehouseStockService,
+    });
+
+    return { adapter, selectedWarehouseStockService };
+  }
+
+  it('consults the service only after an unsupported_event skip and returns its result', async () => {
+    const handled = { skip: true, executionId: 'e1', meta: { handled: true } };
+    const { adapter, selectedWarehouseStockService } = buildAdapter({
+      strategyResult: UNSUPPORTED,
+      handled,
+    });
+    const payload = { propertyName: 'bodega_seleccionada' };
+    const context = { tenantModels: {}, tenantKey: 't' };
+
+    const result = await adapter.preparePayload(payload, context);
+
+    expect(result).toBe(handled);
+    expect(selectedWarehouseStockService.preparePayload).toHaveBeenCalledWith(payload, context);
+  });
+
+  it('returns the original unsupported_event result untouched when the service does not handle it', async () => {
+    const { adapter } = buildAdapter({ strategyResult: UNSUPPORTED, handled: null });
+
+    const result = await adapter.preparePayload({}, { tenantModels: {} });
+
+    expect(result).toBe(UNSUPPORTED);
+  });
+
+  it.each([
+    ['a handled result', { skip: true, meta: { reason: 'deal_line_items_price_list_recalculated' } }],
+    ['another skip reason', { skip: true, meta: { reason: 'duplicate_event' } }],
+    ['a non-skip result', { skip: false, payload: {} }],
+  ])('does not consult the service for %s', async (_label, strategyResult) => {
+    const { adapter, selectedWarehouseStockService } = buildAdapter({ strategyResult });
+
+    const result = await adapter.preparePayload({}, { tenantModels: {} });
+
+    expect(result).toBe(strategyResult);
+    expect(selectedWarehouseStockService.preparePayload).not.toHaveBeenCalled();
+  });
+
+  it('propagates an error thrown by the service so the controller answers an error', async () => {
+    const { adapter, selectedWarehouseStockService } = buildAdapter({ strategyResult: UNSUPPORTED });
+    selectedWarehouseStockService.preparePayload.mockRejectedValue(new Error('SAP exploded'));
+
+    await expect(adapter.preparePayload({}, { tenantModels: {} })).rejects.toThrow('SAP exploded');
+  });
+
+  it('keeps today\'s behavior when no service is provided', async () => {
+    const strategy = { preparePayload: jest.fn().mockResolvedValue(UNSUPPORTED) };
+    const adapter = new LineItemPriceWebhookPayloadAdapter({
+      strategyConfigRepository: {
+        getLineItemPriceStrategyConfig: jest.fn().mockResolvedValue({ strategy: 'x' }),
+      },
+      strategyFactory: { getStrategy: jest.fn().mockReturnValue(strategy) },
+    });
+
+    expect(await adapter.preparePayload({}, { tenantModels: {} })).toBe(UNSUPPORTED);
+  });
+});

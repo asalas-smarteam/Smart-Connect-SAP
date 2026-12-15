@@ -12,9 +12,12 @@ export class LineItemPriceWebhookPayloadAdapter {
       dealPriceListStrategy: dealPriceListLineItemPriceWebhookService,
       logger,
     }),
+    // Optional: when absent the adapter behaves exactly as before.
+    selectedWarehouseStockService = null,
   } = {}) {
     this.strategyConfigRepository = strategyConfigRepository;
     this.strategyFactory = strategyFactory;
+    this.selectedWarehouseStockService = selectedWarehouseStockService;
   }
 
   async preparePayload(payload, context) {
@@ -23,7 +26,21 @@ export class LineItemPriceWebhookPayloadAdapter {
     });
     const strategy = this.strategyFactory.getStrategy(strategyConfig.strategy);
 
-    return strategy.preparePayload(payload, { ...context, strategyConfig });
+    const strategyResult = await strategy.preparePayload(payload, { ...context, strategyConfig });
+
+    // Only events the strategy discards as unsupported may reach the selected-warehouse flow,
+    // so no event handled today changes path or result.
+    if (
+      this.selectedWarehouseStockService
+      && strategyResult?.skip === true
+      && strategyResult?.meta?.reason === 'unsupported_event'
+    ) {
+      const handled = await this.selectedWarehouseStockService.preparePayload(payload, context);
+
+      return handled ?? strategyResult;
+    }
+
+    return strategyResult;
   }
 
   markAsSent(LineItemPriceWebhookEvent, executionId, audit = null) {
