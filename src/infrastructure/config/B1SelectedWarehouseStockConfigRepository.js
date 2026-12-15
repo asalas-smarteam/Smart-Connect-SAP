@@ -1,8 +1,8 @@
-import { SELECTED_WAREHOUSE_STOCK_CONFIG_KEY } from '#domain/warehouses/selected-warehouse-stock.constants.js';
-import { normalizeSelectedWarehouseStockConfig } from '#domain/warehouses/selected-warehouse-stock.service.js';
+import { B1_SELECTED_WAREHOUSE_STOCK_CONFIG_KEY } from '#domain/warehouses/b1-selected-warehouse-stock.constants.js';
+import { normalizeB1SelectedWarehouseStockConfig } from '#domain/warehouses/b1-selected-warehouse-stock.service.js';
 import logger from '../logger/logger.js';
 
-export class SelectedWarehouseStockConfigRepository {
+export class B1SelectedWarehouseStockConfigRepository {
   // Never throws and never writes: reads with findOne (no upsert-on-missing like
   // tenantConfiguration.service.js's getValue), so a tenant that never configured this
   // does not get a document created and stays off.
@@ -14,10 +14,10 @@ export class SelectedWarehouseStockConfigRepository {
     }
 
     try {
-      const query = Configuration.findOne({ key: SELECTED_WAREHOUSE_STOCK_CONFIG_KEY });
+      const query = Configuration.findOne({ key: B1_SELECTED_WAREHOUSE_STOCK_CONFIG_KEY });
       const document = typeof query?.lean === 'function' ? await query.lean() : await query;
       const raw = document?.value ?? null;
-      const config = normalizeSelectedWarehouseStockConfig(raw);
+      const config = normalizeB1SelectedWarehouseStockConfig(raw);
 
       if (raw?.isActive === true && !config.isActive) {
         logger.warn({
@@ -36,4 +36,4 @@ export class SelectedWarehouseStockConfigRepository {
   }
 }
 
-export default SelectedWarehouseStockConfigRepository;
+export default B1SelectedWarehouseStockConfigRepository;

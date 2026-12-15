@@ -10,7 +10,7 @@ import requestTenantModelsAdapter from '#infrastructure/tenants/RequestTenantMod
 import { LineItemPriceWebhookPayloadAdapter } from '#infrastructure/webhook/LineItemPriceWebhookPayloadAdapter.js';
 import { SelectedWarehouseStockWebhookService } from '#infrastructure/webhook/selectedWarehouseStockWebhook.service.js';
 import SyncSelectedWarehouseStock from '#application/use-cases/SyncSelectedWarehouseStock.js';
-import SelectedWarehouseStockConfigRepository from '#infrastructure/config/SelectedWarehouseStockConfigRepository.js';
+import B1SelectedWarehouseStockConfigRepository from '#infrastructure/config/B1SelectedWarehouseStockConfigRepository.js';
 import { buildNotifySelectedWarehouseStockFailure } from '#infrastructure/hubspot/selectedWarehouseStockFailureNotifier.service.js';
 import { getWebhookFailureNotificationConfig } from '#infrastructure/config/webhookFailureNotification.config.js';
 import * as hubspotClient from '#infrastructure/hubspot/hubspotClient.js';
@@ -44,7 +44,7 @@ export function buildSyncLineItemPrices({
 
 export function buildSelectedWarehouseStockWebhookService() {
   return new SelectedWarehouseStockWebhookService({
-    configRepository: new SelectedWarehouseStockConfigRepository(),
+    configRepository: new B1SelectedWarehouseStockConfigRepository(),
     syncSelectedWarehouseStock: new SyncSelectedWarehouseStock({
       credentialRepository: new TenantLineItemPriceConfigRepository(),
       sapPriceClient: new SapLineItemPriceClient(),

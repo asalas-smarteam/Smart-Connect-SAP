@@ -1,14 +1,14 @@
-import { SELECTED_WAREHOUSE_PROPERTY_NAME_PATTERN } from './selected-warehouse-stock.constants.js';
+import { B1_SELECTED_WAREHOUSE_PROPERTY_NAME_PATTERN } from './b1-selected-warehouse-stock.constants.js';
 
 const OFF_CONFIG = Object.freeze({ isActive: false });
 
 function isValidPropertyName(value) {
-  return typeof value === 'string' && SELECTED_WAREHOUSE_PROPERTY_NAME_PATTERN.test(value);
+  return typeof value === 'string' && B1_SELECTED_WAREHOUSE_PROPERTY_NAME_PATTERN.test(value);
 }
 
 // Pure: turns the raw Configuration value into either an active config or { isActive: false }.
 // Anything that is not a fully valid, strictly active config is off.
-export function normalizeSelectedWarehouseStockConfig(raw) {
+export function normalizeB1SelectedWarehouseStockConfig(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return { ...OFF_CONFIG };
   }
@@ -30,7 +30,7 @@ export function normalizeSelectedWarehouseStockConfig(raw) {
 // Pure: reads the raw InStock of one warehouse from Item.ItemWarehouseInfoCollection.
 // found: false means the item has no row for that warehouse (never turned into 0).
 // A found row with a null/absent InStock is 0.
-export function findWarehouseInStock(itemWarehouseInfoCollection, warehouseCode) {
+export function findB1WarehouseInStock(itemWarehouseInfoCollection, warehouseCode) {
   const code = String(warehouseCode ?? '').trim();
 
   if (!code || !Array.isArray(itemWarehouseInfoCollection)) {

@@ -1,5 +1,5 @@
 import { jest } from '@jest/globals';
-import { SelectedWarehouseStockConfigRepository } from '../../../src/infrastructure/config/SelectedWarehouseStockConfigRepository.js';
+import { B1SelectedWarehouseStockConfigRepository } from '../../../src/infrastructure/config/B1SelectedWarehouseStockConfigRepository.js';
 
 function buildTenantModels(findOneResult) {
   const findOne = jest.fn(() => ({ lean: async () => findOneResult }));
@@ -7,13 +7,13 @@ function buildTenantModels(findOneResult) {
   return { tenantModels: { Configuration: { findOne, findOneAndUpdate } }, findOne, findOneAndUpdate };
 }
 
-describe('SelectedWarehouseStockConfigRepository.getConfig', () => {
+describe('B1SelectedWarehouseStockConfigRepository.getConfig', () => {
   it('reads the key with findOne and never upserts', async () => {
     const { tenantModels, findOne, findOneAndUpdate } = buildTenantModels({
       value: { isActive: true, selectedWarehouseProperty: 'bodega_seleccionada', stockProperty: 'stock' },
     });
 
-    const config = await new SelectedWarehouseStockConfigRepository().getConfig({ tenantModels });
+    const config = await new B1SelectedWarehouseStockConfigRepository().getConfig({ tenantModels });
 
     expect(findOne).toHaveBeenCalledWith({ key: 'selectedWarehouseStock' });
     expect(findOneAndUpdate).not.toHaveBeenCalled();
@@ -26,7 +26,7 @@ describe('SelectedWarehouseStockConfigRepository.getConfig', () => {
 
   it('is off when the document is missing', async () => {
     const { tenantModels } = buildTenantModels(null);
-    await expect(new SelectedWarehouseStockConfigRepository().getConfig({ tenantModels }))
+    await expect(new B1SelectedWarehouseStockConfigRepository().getConfig({ tenantModels }))
       .resolves.toEqual({ isActive: false });
   });
 
@@ -34,7 +34,7 @@ describe('SelectedWarehouseStockConfigRepository.getConfig', () => {
     const { tenantModels } = buildTenantModels({
       value: { isActive: true, selectedWarehouseProperty: 'REPLACE_ME', stockProperty: 'stock' },
     });
-    await expect(new SelectedWarehouseStockConfigRepository().getConfig({ tenantModels }))
+    await expect(new B1SelectedWarehouseStockConfigRepository().getConfig({ tenantModels }))
       .resolves.toEqual({ isActive: false });
   });
 
@@ -43,12 +43,12 @@ describe('SelectedWarehouseStockConfigRepository.getConfig', () => {
       Configuration: { findOne: jest.fn(() => ({ lean: async () => { throw new Error('db down'); } })) },
     };
     jest.spyOn(console, 'error').mockImplementation(() => {});
-    await expect(new SelectedWarehouseStockConfigRepository().getConfig({ tenantModels }))
+    await expect(new B1SelectedWarehouseStockConfigRepository().getConfig({ tenantModels }))
       .resolves.toEqual({ isActive: false });
   });
 
   it('is off when there is no Configuration model', async () => {
-    await expect(new SelectedWarehouseStockConfigRepository().getConfig({ tenantModels: {} }))
+    await expect(new B1SelectedWarehouseStockConfigRepository().getConfig({ tenantModels: {} }))
       .resolves.toEqual({ isActive: false });
   });
 });

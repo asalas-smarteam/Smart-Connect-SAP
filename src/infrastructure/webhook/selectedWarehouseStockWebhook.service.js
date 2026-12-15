@@ -1,6 +1,6 @@
 import hubspotAuthService from '../hubspot/hubspotAuthService.js';
 import logger from '../logger/logger.js';
-import SelectedWarehouseStockConfigRepository from '#infrastructure/config/SelectedWarehouseStockConfigRepository.js';
+import B1SelectedWarehouseStockConfigRepository from '#infrastructure/config/B1SelectedWarehouseStockConfigRepository.js';
 import {
   extractAssociationIds,
   fetchHubspotObject,
@@ -29,7 +29,7 @@ function skipResult(reason, extraMeta = {}, executionId = null) {
 // was recorded as an error, which makes the controller answer an error so HubSpot retries.
 export class SelectedWarehouseStockWebhookService {
   constructor({
-    configRepository = new SelectedWarehouseStockConfigRepository(),
+    configRepository = new B1SelectedWarehouseStockConfigRepository(),
     syncSelectedWarehouseStock = null,
     notifyFailure = null,
     hubspotAuth = hubspotAuthService,

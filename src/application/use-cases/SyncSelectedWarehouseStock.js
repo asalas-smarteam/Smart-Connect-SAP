@@ -1,5 +1,5 @@
-import { findWarehouseInStock } from '#domain/warehouses/selected-warehouse-stock.service.js';
-import { SELECTED_WAREHOUSE_STOCK_WARNING_CODES } from '#domain/warehouses/selected-warehouse-stock.constants.js';
+import { findB1WarehouseInStock } from '#domain/warehouses/b1-selected-warehouse-stock.service.js';
+import { B1_SELECTED_WAREHOUSE_STOCK_WARNING_CODES } from '#domain/warehouses/b1-selected-warehouse-stock.constants.js';
 import { toNonEmptyString } from '#shared/utils/string.utils.js';
 
 const SAP_SELECT_FIELDS = ['ItemWarehouseInfoCollection'];
@@ -71,7 +71,7 @@ export class SyncSelectedWarehouseStock {
         tenantKey,
         selectFields: SAP_SELECT_FIELDS,
       });
-      const { found, inStock } = findWarehouseInStock(
+      const { found, inStock } = findB1WarehouseInStock(
         sapItemData?.ItemWarehouseInfoCollection,
         warehouseCode,
       );
@@ -79,7 +79,7 @@ export class SyncSelectedWarehouseStock {
       if (!found) {
         this.logger.warn({
           msg: 'Selected warehouse not found on the SAP item; clearing stock',
-          code: SELECTED_WAREHOUSE_STOCK_WARNING_CODES.NOT_IN_ITEM,
+          code: B1_SELECTED_WAREHOUSE_STOCK_WARNING_CODES.NOT_IN_ITEM,
           tenantKey,
           lineItemId: id,
           itemCode,
@@ -89,7 +89,7 @@ export class SyncSelectedWarehouseStock {
         return {
           written: '',
           lineItemId: id,
-          warning: SELECTED_WAREHOUSE_STOCK_WARNING_CODES.NOT_IN_ITEM,
+          warning: B1_SELECTED_WAREHOUSE_STOCK_WARNING_CODES.NOT_IN_ITEM,
         };
       }
 
@@ -99,7 +99,7 @@ export class SyncSelectedWarehouseStock {
     } catch (error) {
       this.logger.warn({
         msg: 'Selected warehouse stock sync failed',
-        code: SELECTED_WAREHOUSE_STOCK_WARNING_CODES.FAILED,
+        code: B1_SELECTED_WAREHOUSE_STOCK_WARNING_CODES.FAILED,
         tenantKey,
         lineItemId: id,
         error: error?.message,
@@ -107,7 +107,7 @@ export class SyncSelectedWarehouseStock {
       await this.#clearBestEffort({ token, id, stockProperty, tenantKey });
       return {
         lineItemId: id,
-        warning: SELECTED_WAREHOUSE_STOCK_WARNING_CODES.FAILED,
+        warning: B1_SELECTED_WAREHOUSE_STOCK_WARNING_CODES.FAILED,
         error,
       };
     }
