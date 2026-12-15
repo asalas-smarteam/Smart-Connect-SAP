@@ -278,19 +278,126 @@ describe('SelectedWarehouseStockWebhookService', () => {
       );
     });
 
-    it('marks the event sent when the line item has no selection', async () => {
+    const selection = (overrides = {}) => ({
+      outcome: 'found_on_reread', attempts: 2, rereads: 1, waitedMs: 1000, delaysMs: [1000], ...overrides,
+    });
+    const auditCall = (eventModel) => eventModel.updateOne.mock.calls.find(
+      ([, update]) => update.$set?.audit
+    );
+
+    it('persists the audit of a selection found on a re-read, keeping the event sent', async () => {
       const { service } = buildService({
-        useCaseResult: { skipped: true, reason: 'no_selection', lineItemId: '555' },
+        useCaseResult: { written: '7', lineItemId: '555', selection: selection() },
       });
       const eventModel = buildEventModel();
 
       const result = await service.preparePayload(creation(), buildContext(eventModel));
 
-      expect(result.meta.stockSkipped).toBe('no_selection');
+      expect(eventModel.updateOne).toHaveBeenCalledWith(
+        { _id: 'evt-doc-1' },
+        { $set: { isSend: true, errorMessage: null } }
+      );
+      expect(eventModel.updateOne).toHaveBeenCalledWith(
+        { _id: 'evt-doc-1' },
+        {
+          $set: {
+            audit: {
+              selectedWarehouseStock: {
+                trigger: 'creation',
+                outcome: 'found_on_reread',
+                attempts: 2,
+                rereads: 1,
+                waitedMs: 1000,
+                delaysMs: [1000],
+                lineItemId: '555',
+                written: '7',
+              },
+            },
+          },
+        }
+      );
+      expect(result.meta).toEqual(expect.objectContaining({ handled: true, lineItemId: '555' }));
+      expect(result.meta.stockSkipped).toBeUndefined();
+    });
+
+    it('audits a first-read hit with no waiting', async () => {
+      const { service } = buildService({
+        useCaseResult: {
+          written: '7',
+          lineItemId: '555',
+          selection: selection({ outcome: 'found_on_first_read', attempts: 1, rereads: 0, waitedMs: 0, delaysMs: [] }),
+        },
+      });
+      const eventModel = buildEventModel();
+
+      await service.preparePayload(creation(), buildContext(eventModel));
+
+      expect(auditCall(eventModel)[1].$set.audit.selectedWarehouseStock).toEqual(
+        expect.objectContaining({ outcome: 'found_on_first_read', attempts: 1, waitedMs: 0 })
+      );
+    });
+
+    it('marks the event sent, not failed, when no selection shows up after the re-reads', async () => {
+      const { service } = buildService({
+        useCaseResult: {
+          skipped: true,
+          reason: 'no_selection_after_retries',
+          lineItemId: '555',
+          selection: selection({
+            outcome: 'no_selection_after_retries', attempts: 3, rereads: 2, waitedMs: 2500, delaysMs: [1000, 1500],
+          }),
+        },
+      });
+      const eventModel = buildEventModel();
+
+      const result = await service.preparePayload(creation(), buildContext(eventModel));
+
+      expect(result.meta.stockSkipped).toBe('no_selection_after_retries');
+      expect(eventModel.updateOne).toHaveBeenCalledWith(
+        { _id: 'evt-doc-1' },
+        { $set: { isSend: true, errorMessage: null } }
+      );
+      expect(auditCall(eventModel)[1].$set.audit.selectedWarehouseStock).toEqual({
+        trigger: 'creation',
+        outcome: 'no_selection_after_retries',
+        attempts: 3,
+        rereads: 2,
+        waitedMs: 2500,
+        delaysMs: [1000, 1500],
+        lineItemId: '555',
+        reason: 'no_selection_after_retries',
+      });
+    });
+
+    it('does not fail the event when the audit write fails', async () => {
+      const { service } = buildService({
+        useCaseResult: { written: '7', lineItemId: '555', selection: selection() },
+      });
+      const eventModel = buildEventModel();
+      eventModel.updateOne.mockImplementation(async (_filter, update) => {
+        if (update.$set.audit) throw new Error('mongo down');
+        return {};
+      });
+
+      const result = await service.preparePayload(creation(), buildContext(eventModel));
+
+      expect(result.meta).toEqual(expect.objectContaining({ handled: true }));
       expect(eventModel.updateOne).toHaveBeenCalledWith(
         { _id: 'evt-doc-1' },
         { $set: { isSend: true, errorMessage: null } }
       );
     });
+  });
+
+  it('writes no audit for a property change event', async () => {
+    const { service } = buildService();
+    const eventModel = buildEventModel();
+
+    await service.preparePayload(buildPayload(), buildContext(eventModel));
+
+    expect(eventModel.updateOne).toHaveBeenCalledTimes(1);
+    expect(
+      eventModel.updateOne.mock.calls.some(([, update]) => update.$set?.audit)
+    ).toBe(false);
   });
 });

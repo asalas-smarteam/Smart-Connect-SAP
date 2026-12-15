@@ -1,8 +1,14 @@
 import { findB1WarehouseInStock } from '#domain/warehouses/b1-selected-warehouse-stock.service.js';
-import { B1_SELECTED_WAREHOUSE_STOCK_WARNING_CODES } from '#domain/warehouses/b1-selected-warehouse-stock.constants.js';
+import {
+  B1_SELECTED_WAREHOUSE_SELECTION_OUTCOMES as OUTCOMES,
+  B1_SELECTED_WAREHOUSE_SKIP_REASONS,
+  B1_SELECTED_WAREHOUSE_STOCK_WARNING_CODES,
+} from '#domain/warehouses/b1-selected-warehouse-stock.constants.js';
 import { toNonEmptyString } from '#shared/utils/string.utils.js';
 
 const SAP_SELECT_FIELDS = ['ItemWarehouseInfoCollection'];
+const DEFAULT_REREAD_DELAYS_MS = Object.freeze([1000, 1500]);
+const defaultSleeper = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // Writes the raw InStock of the warehouse chosen on a line item into one line-item property.
 // It never throws for SAP/HubSpot failures: it returns { error, warning } so the webhook layer
@@ -12,12 +18,16 @@ export class SyncSelectedWarehouseStock {
     credentialRepository,
     sapPriceClient,
     hubspotPriceClient,
-    logger = { warn: () => {} },
+    logger = { warn: () => {}, info: () => {} },
+    sleeper = defaultSleeper,
+    rereadDelaysMs = DEFAULT_REREAD_DELAYS_MS,
   }) {
     this.credentialRepository = credentialRepository;
     this.sapPriceClient = sapPriceClient;
     this.hubspotPriceClient = hubspotPriceClient;
     this.logger = logger;
+    this.sleeper = sleeper;
+    this.rereadDelaysMs = [...rereadDelaysMs];
   }
 
   // `onlyWhenSelected`: a line item without a chosen warehouse is left untouched (no write), used
@@ -40,17 +50,54 @@ export class SyncSelectedWarehouseStock {
       });
       token = await this.hubspotPriceClient.getAccessToken({ hubspotCredentials, tenantModels });
 
-      // The selector is read live: the webhook payload can be stale.
-      const lineItem = await this.hubspotPriceClient.fetchObject({
-        token,
-        objectType: 'line_items',
-        objectId: id,
-        properties: ['hs_sku', selectorProperty],
-      });
-      const warehouseCode = toNonEmptyString(lineItem?.properties?.[selectorProperty]);
+      // The selector is read live: the webhook payload can be stale. On creation an empty read
+      // may only be read-after-write lag, so it is retried a few times before giving up.
+      const delaysMs = [];
+      let lineItem;
+      let warehouseCode;
+
+      for (;;) {
+        lineItem = await this.hubspotPriceClient.fetchObject({
+          token,
+          objectType: 'line_items',
+          objectId: id,
+          properties: ['hs_sku', selectorProperty],
+        });
+        warehouseCode = toNonEmptyString(lineItem?.properties?.[selectorProperty]);
+
+        if (warehouseCode || !onlyWhenSelected || delaysMs.length >= this.rereadDelaysMs.length) {
+          break;
+        }
+
+        const delayMs = this.rereadDelaysMs[delaysMs.length];
+        delaysMs.push(delayMs);
+        await this.sleeper(delayMs);
+      }
+
+      const selection = onlyWhenSelected
+        ? this.#buildSelection({ found: Boolean(warehouseCode), delaysMs })
+        : null;
+      const withSelection = (result) => (selection ? { ...result, selection } : result);
+
+      if (selection && delaysMs.length > 0) {
+        this.logger.info?.({
+          msg: warehouseCode
+            ? 'Selected warehouse found on a re-read after line item creation'
+            : 'No selected warehouse after re-reading the created line item',
+          outcome: selection.outcome,
+          tenantKey,
+          lineItemId: id,
+          attempts: selection.attempts,
+          waitedMs: selection.waitedMs,
+        });
+      }
 
       if (!warehouseCode && onlyWhenSelected) {
-        return { skipped: true, reason: 'no_selection', lineItemId: id };
+        return withSelection({
+          skipped: true,
+          reason: B1_SELECTED_WAREHOUSE_SKIP_REASONS.NO_SELECTION_AFTER_RETRIES,
+          lineItemId: id,
+        });
       }
 
       if (!warehouseCode) {
@@ -92,16 +139,16 @@ export class SyncSelectedWarehouseStock {
           warehouseCode,
         });
         await this.#write({ token, id, stockProperty, value: '', tenantKey });
-        return {
+        return withSelection({
           written: '',
           lineItemId: id,
           warning: B1_SELECTED_WAREHOUSE_STOCK_WARNING_CODES.NOT_IN_ITEM,
-        };
+        });
       }
 
       const value = String(inStock);
       await this.#write({ token, id, stockProperty, value, tenantKey });
-      return { written: value, lineItemId: id };
+      return withSelection({ written: value, lineItemId: id });
     } catch (error) {
       this.logger.warn({
         msg: 'Selected warehouse stock sync failed',
@@ -117,6 +164,23 @@ export class SyncSelectedWarehouseStock {
         error,
       };
     }
+  }
+
+  #buildSelection({ found, delaysMs }) {
+    const rereads = delaysMs.length;
+    let outcome = OUTCOMES.NO_SELECTION_AFTER_RETRIES;
+
+    if (found) {
+      outcome = rereads === 0 ? OUTCOMES.FOUND_ON_FIRST_READ : OUTCOMES.FOUND_ON_REREAD;
+    }
+
+    return {
+      outcome,
+      attempts: rereads + 1,
+      rereads,
+      waitedMs: delaysMs.reduce((total, ms) => total + ms, 0),
+      delaysMs: [...delaysMs],
+    };
   }
 
   async #write({ token, id, stockProperty, value, tenantKey }) {

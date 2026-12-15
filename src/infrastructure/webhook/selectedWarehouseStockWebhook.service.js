@@ -123,6 +123,16 @@ export class SelectedWarehouseStockWebhookService {
       { $set: { isSend: true, errorMessage: null } }
     );
 
+    if (isCreation && result?.selection) {
+      await this.persistCreationAudit({
+        LineItemPriceWebhookEvent,
+        eventId: createdEvent._id,
+        lineItemId,
+        result,
+        tenantKey,
+      });
+    }
+
     return {
       skip: true,
       payload: null,
@@ -136,6 +146,45 @@ export class SelectedWarehouseStockWebhookService {
         ...(result?.warning ? { warning: result.warning } : {}),
       },
     };
+  }
+
+  // Separate, best-effort write: a failing audit must never turn a handled event into an error
+  // (that would make HubSpot retry it).
+  async persistCreationAudit({
+    LineItemPriceWebhookEvent, eventId, lineItemId, result, tenantKey,
+  }) {
+    const { outcome, attempts, rereads, waitedMs, delaysMs } = result.selection;
+
+    try {
+      await LineItemPriceWebhookEvent.updateOne(
+        { _id: eventId },
+        {
+          $set: {
+            audit: {
+              selectedWarehouseStock: {
+                trigger: 'creation',
+                outcome,
+                attempts,
+                rereads,
+                waitedMs,
+                delaysMs,
+                lineItemId,
+                ...(result.skipped ? { reason: result.reason } : {}),
+                ...(result.written !== undefined ? { written: result.written } : {}),
+                ...(result.warning ? { warning: result.warning } : {}),
+              },
+            },
+          },
+        }
+      );
+    } catch (auditError) {
+      this.log.warn?.({
+        msg: 'Could not persist the selected warehouse stock creation audit',
+        tenantKey,
+        lineItemId,
+        error: auditError?.message,
+      });
+    }
   }
 
   // An event that ended in error is deliberately NOT a duplicate: HubSpot retries it and it
