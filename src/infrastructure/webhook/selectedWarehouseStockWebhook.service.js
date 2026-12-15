@@ -9,6 +9,9 @@ import {
 } from './lineItemPriceWebhook.shared.js';
 
 const SUPPORTED_SUBSCRIPTION = 'line_item.propertyChange';
+// The selector is often chosen in the creation form, so the value is born with the line item
+// and no property change is ever sent for it.
+const CREATION_SUBSCRIPTION = 'line_item.creation';
 // CRM_UI only: the integration's own writes arrive as INTEGRATION and must not loop.
 const SUPPORTED_CHANGE_SOURCE = 'CRM_UI';
 const DUPLICATE_ERROR_MESSAGE = 'Duplicate event';
@@ -23,7 +26,8 @@ function skipResult(reason, extraMeta = {}, executionId = null) {
   };
 }
 
-// Handles the line-item event of the selected-warehouse dropdown. `preparePayload` returns
+// Handles the line-item events of the selected-warehouse dropdown: its change and the creation
+// of the line item (a creation only syncs when a warehouse was already chosen). `preparePayload` returns
 // `null` when the event is not for this feature (config off, another property, another source),
 // so the caller keeps its original result untouched. A stock failure is thrown after the event
 // was recorded as an error, which makes the controller answer an error so HubSpot retries.
@@ -49,15 +53,23 @@ export class SelectedWarehouseStockWebhookService {
   async preparePayload(payload, { tenantModels, tenant, tenantKey } = {}) {
     if (
       !this.syncSelectedWarehouseStock
-      || payload?.subscriptionType !== SUPPORTED_SUBSCRIPTION
-      || payload?.changeSource !== SUPPORTED_CHANGE_SOURCE
+      || ![SUPPORTED_SUBSCRIPTION, CREATION_SUBSCRIPTION].includes(payload?.subscriptionType)
     ) {
+      return null;
+    }
+
+    const isCreation = payload.subscriptionType === CREATION_SUBSCRIPTION;
+
+    if (!isCreation && payload.changeSource !== SUPPORTED_CHANGE_SOURCE) {
       return null;
     }
 
     const config = await this.configRepository.getConfig({ tenantModels });
 
-    if (config?.isActive !== true || payload?.propertyName !== config.selectedWarehouseProperty) {
+    if (
+      config?.isActive !== true
+      || (!isCreation && payload?.propertyName !== config.selectedWarehouseProperty)
+    ) {
       return null;
     }
 
@@ -87,7 +99,7 @@ export class SelectedWarehouseStockWebhookService {
     });
 
     const result = await this.syncSelectedWarehouseStock.execute(
-      { lineItemId, config },
+      { lineItemId, config, ...(isCreation ? { onlyWhenSelected: true } : {}) },
       { tenantModels, tenant, tenantKey }
     );
 
@@ -129,6 +141,15 @@ export class SelectedWarehouseStockWebhookService {
   // An event that ended in error is deliberately NOT a duplicate: HubSpot retries it and it
   // has to run again. Only successful or in-flight events count.
   async findDuplicate(LineItemPriceWebhookEvent, payload) {
+    if (payload.subscriptionType === CREATION_SUBSCRIPTION) {
+      return LineItemPriceWebhookEvent.findOne({
+        'payload.objectId': payload.objectId,
+        'payload.subscriptionType': CREATION_SUBSCRIPTION,
+        'payload.occurredAt': payload.occurredAt,
+        $or: [{ isSend: true }, { errorMessage: null }],
+      }).select({ _id: 1 }).lean();
+    }
+
     return LineItemPriceWebhookEvent.findOne({
       'payload.objectId': payload.objectId,
       'payload.sourceId': payload.sourceId,

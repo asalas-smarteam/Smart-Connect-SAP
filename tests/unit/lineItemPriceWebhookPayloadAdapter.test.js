@@ -96,6 +96,21 @@ describe('LineItemPriceWebhookPayloadAdapter selected warehouse stock fall-throu
     expect(selectedWarehouseStockService.preparePayload).toHaveBeenCalledWith(payload, context);
   });
 
+  it('hands a line_item.creation event (discarded by the price strategy) to the stock service', async () => {
+    const handled = { skip: true, executionId: 'e2', meta: { handled: true } };
+    const { adapter, selectedWarehouseStockService } = buildAdapter({
+      strategyResult: UNSUPPORTED,
+      handled,
+    });
+    const payload = { subscriptionType: 'line_item.creation', objectId: 555 };
+    const context = { tenantModels: {}, tenantKey: 't' };
+
+    const result = await adapter.preparePayload(payload, context);
+
+    expect(result).toBe(handled);
+    expect(selectedWarehouseStockService.preparePayload).toHaveBeenCalledWith(payload, context);
+  });
+
   it('returns the original unsupported_event result untouched when the service does not handle it', async () => {
     const { adapter } = buildAdapter({ strategyResult: UNSUPPORTED, handled: null });
 

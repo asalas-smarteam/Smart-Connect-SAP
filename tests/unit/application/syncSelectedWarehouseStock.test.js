@@ -72,6 +72,31 @@ describe('SyncSelectedWarehouseStock', () => {
     }));
   });
 
+  it('does nothing (no write, no SAP) for an empty selector when only a selection is wanted', async () => {
+    const { useCase, hubspotPriceClient, sapPriceClient } = build({ selector: '' });
+    const result = await useCase.execute(
+      { lineItemId: '55', config, onlyWhenSelected: true },
+      context,
+    );
+
+    expect(result).toEqual({ skipped: true, reason: 'no_selection', lineItemId: '55' });
+    expect(sapPriceClient.fetchItemPrices).not.toHaveBeenCalled();
+    expect(hubspotPriceClient.updateLineItemProperties).not.toHaveBeenCalled();
+  });
+
+  it('still writes the stock for a chosen warehouse when only a selection is wanted', async () => {
+    const { useCase, hubspotPriceClient } = build();
+    const result = await useCase.execute(
+      { lineItemId: '55', config, onlyWhenSelected: true },
+      context,
+    );
+
+    expect(result.written).toBe('7');
+    expect(hubspotPriceClient.updateLineItemProperties).toHaveBeenCalledWith(
+      expect.objectContaining({ properties: { stock: '7' } }),
+    );
+  });
+
   it('clears the stock and does not call SAP when the selector is empty', async () => {
     const { useCase, hubspotPriceClient, sapPriceClient } = build({ selector: '' });
     const result = await run(useCase);
