@@ -146,15 +146,38 @@ export class DealPriceListLineItemPriceWebhookService {
       return skipResult('debounced_event', { dealId });
     }
 
-    // Se crea ANTES de procesar para que webhooks concurrentes del mismo deal se
-    // debouncen contra este registro. El recálculo es idempotente (siempre parte
-    // de los precios de SAP), así que una carrera solo duplica trabajo.
-    const createdEvent = await LineItemPriceWebhookEvent.create({
-      payload,
-      dealId,
-      isSend: false,
-      errorMessage: null,
-    });
+    // Se reclama o se crea ANTES de procesar para que webhooks concurrentes del mismo deal se
+    // debouncen contra este registro. Va DESPUÉS del debounce: reclamar deja errorMessage en
+    // null (en vuelo), y si ocurriera antes el reintento se debounceria contra sí mismo.
+    // El índice único cubre los campos del evento, así que un reintento tras un fallo no puede
+    // crear un registro nuevo: hay que reclamar el que quedó del intento fallido.
+    // El recálculo es idempotente (siempre parte de los precios de SAP), así que una carrera
+    // solo duplica trabajo.
+    const eventFilter = this.buildEventFilter(payload, eventKind);
+    let createdEvent = await this.claimFailedAttempt(LineItemPriceWebhookEvent, eventFilter, dealId);
+
+    if (!createdEvent) {
+      try {
+        createdEvent = await LineItemPriceWebhookEvent.create({
+          payload,
+          dealId,
+          isSend: false,
+          errorMessage: null,
+        });
+      } catch (error) {
+        if (error?.code !== 11000) {
+          throw error;
+        }
+
+        // Otro proceso insertó el mismo evento entre el guard y el create. Solo se adopta su
+        // registro si es un fallo reprocesable; uno en vuelo o ya enviado es un duplicado.
+        createdEvent = await this.claimFailedAttempt(LineItemPriceWebhookEvent, eventFilter, dealId);
+
+        if (!createdEvent) {
+          return skipResult('duplicate_event', { dealId });
+        }
+      }
+    }
 
     try {
       const result = await this.syncDealLineItemPrices.execute(
@@ -190,11 +213,11 @@ export class DealPriceListLineItemPriceWebhookService {
     }
   }
 
-  async findDuplicate(LineItemPriceWebhookEvent, payload, eventKind) {
+  buildEventFilter(payload, eventKind) {
     // Asociación: reenvíos idénticos de HubSpot comparten todos los identificadores del evento.
     // propertyChange: occurredAt distingue reenvíos de cambios legítimos que vuelven a un valor
     // anterior; solo cuentan eventos exitosos o en vuelo (un reintento tras fallo debe ejecutarse).
-    const filter = eventKind === 'association'
+    return eventKind === 'association'
       ? buildDuplicateFilter(payload)
       : {
         'payload.objectId': payload.objectId,
@@ -202,11 +225,28 @@ export class DealPriceListLineItemPriceWebhookService {
         'payload.propertyValue': payload.propertyValue,
         'payload.occurredAt': payload.occurredAt,
       };
+  }
 
+  async findDuplicate(LineItemPriceWebhookEvent, payload, eventKind) {
     return LineItemPriceWebhookEvent.findOne({
-      ...filter,
+      ...this.buildEventFilter(payload, eventKind),
       $or: [{ isSend: true }, { errorMessage: null }],
     }).select({ _id: 1 }).lean();
+  }
+
+  // Atómico (findOneAndUpdate) para que dos entregas simultáneas del mismo evento fallido no
+  // lo procesen las dos: solo una gana la reclamación. Limpia errorMessage (en vuelo) y estampa
+  // el dealId; isSend no se toca porque el filtro ya exige que sea false.
+  async claimFailedAttempt(LineItemPriceWebhookEvent, eventFilter, dealId) {
+    return LineItemPriceWebhookEvent.findOneAndUpdate(
+      {
+        ...eventFilter,
+        isSend: false,
+        errorMessage: { $ne: null },
+      },
+      { $set: { errorMessage: null, dealId } },
+      { new: true, projection: { _id: 1 } }
+    ).lean();
   }
 
   async resolveDealId(payload, eventKind, { tenantModels, tenant }) {

@@ -122,22 +122,45 @@ export class SyncDealLineItemPricesByPriceList {
       const enrichedLineItems = [];
       const skippedLineItems = [];
 
-      for (const lineItemId of lineItemIds) {
-        const lineItem = await this.hubspotPriceClient.fetchObject({
+      // Tolerant read: a line that cannot be read (for example one already deleted that the
+      // deal still lists for a moment) is reported, and the remaining lines are still priced.
+      const { lineItems: readableLineItems, failures: unreadableLineItems } = await this
+        .hubspotPriceClient.readLineItems({
           token,
-          objectType: 'line_items',
-          objectId: lineItemId,
-          properties: ['hs_sku', 'quantity', lineItemPriceListProperty],
+          lineItemIds,
+          extraProperties: [lineItemPriceListProperty],
         });
-        const itemCode = toNonEmptyString(lineItem?.properties?.hs_sku);
 
-        if (!itemCode) {
-          throw new Error(`Line item ${lineItemId} has no hs_sku to resolve its SAP item`);
-        }
+      if (unreadableLineItems.length > 0) {
+        auditTrail.payload_Hubspot.unreadableLineItems = unreadableLineItems;
+      }
+
+      unreadableLineItems.forEach((failure) => {
+        this.logger.warn({
+          msg: 'Line item skipped: it could not be read from HubSpot',
+          tenantKey,
+          dealId: normalizedDealId,
+          lineItemId: failure.id,
+          stage: failure.stage,
+          reason: failure.reason,
+          status: failure.status,
+          endpoint: failure.endpoint,
+        });
+      });
+
+      if (readableLineItems.length === 0) {
+        const readError = new Error('Deal has no readable line items');
+        readError.lineItemFailures = unreadableLineItems;
+        throw readError;
+      }
+
+      for (const lineItem of readableLineItems) {
+        const lineItemId = lineItem.id;
+        const itemCode = lineItem.itemCode;
 
         // Lista efectiva: la del line item si tiene, si no la del deal, si no la default.
         const linePriceList = normalizePositiveInteger(
-          lineItem?.properties?.[lineItemPriceListProperty]
+          lineItem.properties?.[lineItemPriceListProperty]
         );
         const requestedPriceList = linePriceList ?? dealPriceList ?? defaultPriceList;
 
@@ -193,13 +216,13 @@ export class SyncDealLineItemPricesByPriceList {
         const tax = taxSettings?.taxCodes?.find(
           (entry) => toNonEmptyString(entry?.Code) === toNonEmptyString(sapItemData?.[taxSettings.fieldItem])
         ) || {};
-        const quantity = normalizeQuantity(lineItem?.properties?.quantity);
+        const quantity = normalizeQuantity(lineItem.properties?.quantity);
         const roundedPrice = roundCurrency(price);
         const lineTotal = roundCurrency(quantity * roundedPrice);
 
         enrichedLineItems.push({
           itemCode,
-          id: toNonEmptyString(lineItem?.id) || lineItemId,
+          id: lineItemId,
           quantity,
           Price: roundedPrice,
           Currency: dealCurrency,
@@ -270,6 +293,8 @@ export class SyncDealLineItemPricesByPriceList {
             ? hubspotUpdate.response.results.length
             : hubspotUpdate.payload.inputs.length,
           skippedCount: skippedLineItems.length,
+          unreadableCount: unreadableLineItems.length,
+          unreadableLineItems,
           dealUpdated: true,
         },
       };
