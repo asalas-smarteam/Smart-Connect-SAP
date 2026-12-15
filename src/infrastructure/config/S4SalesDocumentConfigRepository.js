@@ -52,6 +52,21 @@ function resolvePersonDefaults(rawPersonDefaults, companyDefaults) {
   return resolved;
 }
 
+// Per-channel and per-sales-organization overlays: same sub-keys as `defaults`, keyed by the
+// distribution channel or the sales organization code (matched exactly). Entries that
+// are not plain objects are dropped, so a malformed table degrades to "no overlay".
+function normalizeOverlays(rawTable) {
+  const overlays = {};
+
+  for (const [key, rawOverlay] of Object.entries(toPlainObject(rawTable))) {
+    if (rawOverlay && typeof rawOverlay === 'object' && !Array.isArray(rawOverlay)) {
+      overlays[key] = normalizeCreationDefaults(rawOverlay);
+    }
+  }
+
+  return overlays;
+}
+
 export function buildS4SalesDocumentDefaults() {
   return {
     quotationType: null,
@@ -80,6 +95,9 @@ export function buildS4BusinessPartnerCreationDefaults() {
       CustomerCompany: {},
       CustomerSalesArea: {},
     },
+    byDistributionChannel: {},
+    bySalesOrganization: {},
+    uppercaseOrganizationName: false,
   };
 }
 
@@ -124,6 +142,10 @@ export class S4SalesDocumentConfigRepository {
         findFallbackField: toNonEmptyString(raw.findFallbackField),
         defaults,
         personDefaults: resolvePersonDefaults(toPlainObject(raw.personDefaults), defaults),
+        byDistributionChannel: normalizeOverlays(raw.byDistributionChannel),
+        bySalesOrganization: normalizeOverlays(raw.bySalesOrganization),
+        // Only a literal boolean true opts in; "true", 1 and the like stay off.
+        uppercaseOrganizationName: raw.uppercaseOrganizationName === true,
       };
     } catch (error) {
       console.error('s4BusinessPartnerCreation config read error:', error);

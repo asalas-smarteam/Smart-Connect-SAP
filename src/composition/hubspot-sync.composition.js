@@ -20,10 +20,13 @@ import associationRegistryService from '#infrastructure/hubspot/associationRegis
 import companyHandler from '#infrastructure/hubspot/handlers/company.handler.js';
 import contactHandler from '#infrastructure/hubspot/handlers/contact.handler.js';
 import dealHandler from '#infrastructure/hubspot/handlers/deal.handler.js';
+import { createDocumentStageHandler } from '#infrastructure/hubspot/handlers/documentStage.handler.js';
 import invoiceHandler from '#infrastructure/hubspot/handlers/invoice.handler.js';
 import productHandler from '#infrastructure/hubspot/handlers/product.handler.js';
 import hubspotAuthService from '#infrastructure/hubspot/hubspotAuthService.js';
 import * as hubspotClient from '#infrastructure/hubspot/hubspotClient.js';
+import { getDocumentStageSyncConfig } from '#infrastructure/config/documentStageSync.config.js';
+import { createSapDocumentReader } from '#infrastructure/sap/SapDocumentReader.js';
 import sapSyncAdapter from '#infrastructure/hubspot/sapSyncAdapter.js';
 import logger from '#infrastructure/logger/logger.js';
 import { buildHandleHubspotAssociations } from './hubspot-associations.composition.js';
@@ -44,6 +47,13 @@ export const validationFailureWriter = {
     }
   },
 };
+
+// True when the tenant configured at least one documentStageSync document. Invoices
+// only use the stage handler then; every other tenant keeps the legacy invoice handler.
+export async function documentStageGate({ tenantModels }) {
+  const { documents } = await getDocumentStageSyncConfig({ tenantModels });
+  return Object.keys(documents ?? {}).length > 0;
+}
 
 export function buildSendMappedItemsToHubspot() {
   const handleHubspotAssociations = buildHandleHubspotAssociations();
@@ -102,6 +112,7 @@ export function buildSendMappedItemsToHubspot() {
     mainDataInUpdateConfigRepository: new MainDataInUpdateConfigRepository(),
     bypassEmailConfigRepository: new BypassEmailConfigRepository(),
     syncWarningRepository: new MongooseSyncWarningRepository(),
+    documentStageGate,
     logger,
     handlers: {
       contact: contactHandler,
@@ -109,6 +120,11 @@ export function buildSendMappedItemsToHubspot() {
       deal: dealHandler,
       product: productHandler,
       invoice: invoiceHandler,
+      documentStage: createDocumentStageHandler({
+        createFetchSapDocument: ({ clientConfig, tenantModels }) =>
+          createSapDocumentReader({ clientConfig, tenantModels }),
+        logger,
+      }),
     },
   });
 }

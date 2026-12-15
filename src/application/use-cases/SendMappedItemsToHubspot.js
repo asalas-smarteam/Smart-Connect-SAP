@@ -18,6 +18,11 @@ function getHandler(handlers, objectType) {
   return handlers[objectType] ?? null;
 }
 
+// Object types served only by the document stage handler (SAP document -> deal stage
+// and number). `invoice` is not here: it stays on the legacy invoice handler unless the
+// tenant opted in through the documentStageGate.
+const DOCUMENT_STAGE_OBJECT_TYPES = new Set(['delivery', 'creditNote', 'purchaseRequest']);
+
 function getSapIdForRegistry(objectType, item) {
   if (objectType === 'product') {
     return item?.properties?.hs_sku;
@@ -79,6 +84,7 @@ export class SendMappedItemsToHubspot {
     mainDataInUpdateConfigRepository = null,
     bypassEmailConfigRepository = null,
     syncWarningRepository = null,
+    documentStageGate = null,
     logger = console,
     sleeper = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   }) {
@@ -93,12 +99,34 @@ export class SendMappedItemsToHubspot {
     this.mainDataInUpdateConfigRepository = mainDataInUpdateConfigRepository;
     this.bypassEmailConfigRepository = bypassEmailConfigRepository;
     this.syncWarningRepository = syncWarningRepository;
+    this.documentStageGate = documentStageGate;
     this.logger = logger;
     this.sleeper = sleeper;
   }
 
+  // Document types go to the document stage handler; invoices only when the tenant has a
+  // documentStageSync configuration (gate), so tenants without it keep the legacy handler.
+  async resolveHandler({ objectType, tenantModels }) {
+    const documentStageHandler = this.handlers?.documentStage ?? null;
+
+    if (DOCUMENT_STAGE_OBJECT_TYPES.has(objectType)) {
+      return documentStageHandler;
+    }
+
+    if (
+      objectType === 'invoice'
+      && documentStageHandler
+      && typeof this.documentStageGate === 'function'
+      && await this.documentStageGate({ tenantModels })
+    ) {
+      return documentStageHandler;
+    }
+
+    return getHandler(this.handlers, objectType);
+  }
+
   async execute({ mappedItems, clientConfig, objectType, tenantModels, credentials, syncLogId = null }) {
-    const handler = getHandler(this.handlers, objectType);
+    const handler = await this.resolveHandler({ objectType, tenantModels });
 
     if (!handler) {
       throw new Error(`Unsupported object type: ${objectType}`);
@@ -110,7 +138,7 @@ export class SendMappedItemsToHubspot {
       tenantModels
     );
 
-    if (objectType === 'invoice') {
+    if (objectType === 'invoice' || DOCUMENT_STAGE_OBJECT_TYPES.has(objectType)) {
       return this.processInvoiceItems({
         mappedItems,
         clientConfig,

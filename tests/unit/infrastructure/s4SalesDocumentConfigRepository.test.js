@@ -99,6 +99,9 @@ describe('S4SalesDocumentConfigRepository', () => {
         CustomerCompany: { CompanyCode: '1000', ReconciliationAccount: '0012100000' },
         CustomerSalesArea: { Currency: 'GTQ', PriceListType: 'ZC' },
       },
+      byDistributionChannel: {},
+      bySalesOrganization: {},
+      uppercaseOrganizationName: false,
     });
   });
 
@@ -166,6 +169,9 @@ describe('S4SalesDocumentConfigRepository', () => {
         CustomerCompany: {},
         CustomerSalesArea: {},
       },
+      byDistributionChannel: {},
+      bySalesOrganization: {},
+      uppercaseOrganizationName: false,
     });
   });
 
@@ -211,6 +217,118 @@ describe('S4SalesDocumentConfigRepository', () => {
         CustomerCompany: {},
         CustomerSalesArea: {},
       },
+      byDistributionChannel: {},
+      bySalesOrganization: {},
+      uppercaseOrganizationName: false,
+    });
+  });
+
+  describe('byDistributionChannel', () => {
+    const readConfig = (value) => repository.getBusinessPartnerCreationConfig({
+      tenantModels: buildTenantModels({ [S4_BUSINESS_PARTNER_CREATION_CONFIG_KEY]: { value } }),
+    });
+
+    it('normalizes each channel overlay with the same sub-keys as defaults', async () => {
+      const config = await readConfig({
+        byDistributionChannel: {
+          '01': {
+            BusinessPartner: { BusinessPartnerGrouping: 'ZC01' },
+            CustomerCompany: { ReconciliationAccount: '12100001' },
+            CustomerSalesArea: { CustomerAccountAssignmentGroup: '01' },
+          },
+          '02': { BusinessPartner: { BusinessPartnerGrouping: 'ZC02' } },
+        },
+      });
+
+      expect(config.byDistributionChannel).toEqual({
+        '01': {
+          BusinessPartner: { BusinessPartnerGrouping: 'ZC01' },
+          BusinessPartnerRole: [],
+          Customer: {},
+          CustomerCompany: { ReconciliationAccount: '12100001' },
+          CustomerSalesArea: { CustomerAccountAssignmentGroup: '01' },
+        },
+        '02': {
+          BusinessPartner: { BusinessPartnerGrouping: 'ZC02' },
+          BusinessPartnerRole: [],
+          Customer: {},
+          CustomerCompany: {},
+          CustomerSalesArea: {},
+        },
+      });
+    });
+
+    it('treats an absent or malformed table as empty', async () => {
+      await expect(readConfig({ defaults: {} })).resolves.toHaveProperty('byDistributionChannel', {});
+      await expect(readConfig({ byDistributionChannel: 'oops' })).resolves.toHaveProperty('byDistributionChannel', {});
+      await expect(readConfig({ byDistributionChannel: ['01'] })).resolves.toHaveProperty('byDistributionChannel', {});
+    });
+
+    it('drops channels whose overlay is not a plain object', async () => {
+      const config = await readConfig({
+        byDistributionChannel: { '01': 'ZC01', '02': null, '03': { BusinessPartner: { BusinessPartnerGrouping: 'ZC03' } } },
+      });
+
+      expect(Object.keys(config.byDistributionChannel)).toEqual(['03']);
+    });
+  });
+
+  describe('uppercaseOrganizationName', () => {
+    const readConfig = (value) => repository.getBusinessPartnerCreationConfig({
+      tenantModels: buildTenantModels({ [S4_BUSINESS_PARTNER_CREATION_CONFIG_KEY]: { value } }),
+    });
+
+    it('reads a literal boolean true', async () => {
+      await expect(readConfig({ uppercaseOrganizationName: true }))
+        .resolves.toHaveProperty('uppercaseOrganizationName', true);
+    });
+
+    it('defaults to false when the key is absent', async () => {
+      await expect(readConfig({ defaults: {} }))
+        .resolves.toHaveProperty('uppercaseOrganizationName', false);
+    });
+
+    it.each([['true'], [1], ['yes'], [null], [{}]])('normalizes %p to false', async (value) => {
+      await expect(readConfig({ uppercaseOrganizationName: value }))
+        .resolves.toHaveProperty('uppercaseOrganizationName', false);
+    });
+  });
+
+  describe('bySalesOrganization', () => {
+    const readConfig = (value) => repository.getBusinessPartnerCreationConfig({
+      tenantModels: buildTenantModels({ [S4_BUSINESS_PARTNER_CREATION_CONFIG_KEY]: { value } }),
+    });
+
+    it('normalizes each organization overlay with the same sub-keys as defaults', async () => {
+      const config = await readConfig({
+        bySalesOrganization: {
+          ORGA: { CustomerSalesArea: { SalesOffice: 'OFA1' } },
+        },
+      });
+
+      expect(config.bySalesOrganization).toEqual({
+        ORGA: {
+          BusinessPartner: {},
+          BusinessPartnerRole: [],
+          Customer: {},
+          CustomerCompany: {},
+          CustomerSalesArea: { SalesOffice: 'OFA1' },
+        },
+      });
+    });
+
+    it('treats an absent or malformed table as empty', async () => {
+      await expect(readConfig({ defaults: {} })).resolves.toHaveProperty('bySalesOrganization', {});
+      await expect(readConfig({ bySalesOrganization: 'oops' })).resolves.toHaveProperty('bySalesOrganization', {});
+      await expect(readConfig({ bySalesOrganization: ['ORGA'] })).resolves.toHaveProperty('bySalesOrganization', {});
+    });
+
+    it('drops organizations whose overlay is not a plain object', async () => {
+      const config = await readConfig({
+        bySalesOrganization: { ORGA: 'x', ORGB: null, ORGC: { Customer: { CustomerAccountGroup: 'G' } } },
+      });
+
+      expect(Object.keys(config.bySalesOrganization)).toEqual(['ORGC']);
     });
   });
 });

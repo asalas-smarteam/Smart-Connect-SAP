@@ -76,12 +76,17 @@ function getAdditionalFieldsByObjectType(objectType) {
 // (DocumentLines[].BaseEntry con BaseType 17 apuntando al DocEntry de la orden), así que sin
 // DocumentLines no puede identificar ninguna orden y descartaría todas las facturas.
 //
-// Este mecanismo SOLO existe acá, en buildServiceLayerUrl: sólo cubre objectType 'invoice' en
+// Este mecanismo SOLO existe acá, en buildServiceLayerUrl: sólo cubre objectType 'invoice' y 'delivery' en
 // modo SERVICE_LAYER. Una ClientConfig de facturas en STORE_PROCEDURE, SQL_SCRIPT, API o
 // S4_ODATA nunca pasa por este builder, así que nunca trae DocumentLines y descarta el 100%
 // de las facturas sin que nada lo señale.
 const requiredFieldsByObjectType = {
   invoice: ['DocumentLines'],
+  // Deliveries are read like invoices: the stage sync walks DocumentLines back to the order.
+  delivery: ['DocumentLines'],
+  // Credit notes are walked back to the order like invoices. CancelStatus is also required
+  // so the stage sync can tell a regular credit note (csNo) from a cancellation document.
+  creditNote: ['DocumentLines', 'CancelStatus'],
 };
 
 function getRequiredFieldsByObjectType(objectType) {
@@ -157,6 +162,40 @@ function resolveDynamicFilterValue(clientConfig, options, dynamicType = 'datetim
   return past.toISOString().split('.')[0];
 }
 
+function formatLocalDate(date) {
+  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}T00:00:00Z`;
+}
+
+function formatLocalTime(date) {
+  return `${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`;
+}
+
+// When a catch-up lower bound is present, the dynamic date and time filters stop being
+// independent conditions: `UpdateTime ge T` alone would drop documents updated on a later day
+// at an earlier time. Returns the pair's properties, or null when the combination does not apply.
+function resolveDynamicSincePair(configFilters, options) {
+  if (!(options?.dynamicSince instanceof Date) || Number.isNaN(options.dynamicSince.getTime())) {
+    return null;
+  }
+  if (options?.skipDynamicFilters === true || !Array.isArray(configFilters)) {
+    return null;
+  }
+
+  const findDynamic = (type) => configFilters.find(
+    (filter) => filter?.isDynamic === true && cleanValue(filter?.dynamicType) === type
+  );
+  const dateFilter = findDynamic('date');
+  const timeFilter = findDynamic('time');
+  const dateProperty = cleanValue(dateFilter?.property);
+  const timeProperty = cleanValue(timeFilter?.property);
+
+  if (!dateProperty || !timeProperty) {
+    return null;
+  }
+
+  return { dateFilter, timeFilter, dateProperty, timeProperty };
+}
+
 export function buildServiceLayerUrl(clientConfig, mappings, options = {}) {
   const modeName = clientConfig?.integrationModeId?.name || clientConfig?.integrationModeName;
   if (modeName !== 'SERVICE_LAYER') {
@@ -193,9 +232,23 @@ export function buildServiceLayerUrl(clientConfig, mappings, options = {}) {
   const configFilters = clientConfig?.filters;
   const controlledFilter = sanitizeControlledFilter(options.controlledFilter);
   const conditions = [];
+  const sincePair = resolveDynamicSincePair(configFilters, options);
+  let sinceConditionAdded = false;
 
   if (Array.isArray(configFilters) && configFilters.length > 0) {
     configFilters.forEach((filter, index) => {
+      if (sincePair && (filter === sincePair.dateFilter || filter === sincePair.timeFilter)) {
+        if (!sinceConditionAdded) {
+          const day = formatLocalDate(options.dynamicSince);
+          const time = formatLocalTime(options.dynamicSince);
+          conditions.push(
+            `(${sincePair.dateProperty} gt ${day} or (${sincePair.dateProperty} eq ${day} and ${sincePair.timeProperty} ge '${time}'))`
+          );
+          sinceConditionAdded = true;
+        }
+        return;
+      }
+
       const property = cleanValue(filter?.property);
       const operator = cleanValue(filter?.operator).toLowerCase();
 

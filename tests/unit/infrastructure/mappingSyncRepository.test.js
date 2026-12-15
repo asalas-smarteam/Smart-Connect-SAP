@@ -35,6 +35,28 @@ describe('MappingSyncRepository', () => {
     expect(result[0]).not.toHaveProperty('save');
   });
 
+  it('seeds the invoice-like default mappings for credit notes', async () => {
+    const FieldMapping = {
+      findOne: jest.fn().mockResolvedValue(null),
+      create: jest.fn().mockImplementation(async (payload) => ({ _id: 'm', ...payload })),
+      updateOne: jest.fn(),
+    };
+    const repository = new MappingSyncRepository();
+
+    const result = await repository.ensureDefaultMappings({
+      tenantContext: { tenantModels: { FieldMapping } },
+      hubspotCredentialId: 'cred-1',
+      objectType: 'creditNote',
+      clientConfig: { _id: 'cfg-1' },
+    });
+
+    expect(result.length).toBeGreaterThan(0);
+    expect(result.map((mapping) => mapping.sourceField)).toEqual(
+      expect.arrayContaining(['DocEntry', 'DocNum'])
+    );
+    expect(result.every((mapping) => mapping.objectType === 'creditNote')).toBe(true);
+  });
+
   it('does not seed product default mappings for S/4 tenants (DB-only for this flavor)', async () => {
     const FieldMapping = {
       findOne: jest.fn().mockResolvedValue(null),

@@ -1,3 +1,4 @@
+import { jest } from '@jest/globals';
 import { buildS4BusinessPartnerCreatePayload } from '../../../src/domain/business-partners/s4-business-partner-payload.service.js';
 
 const CREATION_CONFIG = {
@@ -351,6 +352,130 @@ describe('buildS4BusinessPartnerCreatePayload', () => {
 
     it('still requires a complete sales area', () => {
       expect(() => personBuild({ FirstName: 'Ana' }, { salesArea: {} })).toThrow(/SalesOrganization/);
+    });
+  });
+
+  describe('distribution channel overlay', () => {
+    const overlay = (grouping, account, assignmentGroup) => ({
+      BusinessPartner: { BusinessPartnerGrouping: grouping },
+      CustomerCompany: { ReconciliationAccount: account },
+      CustomerSalesArea: { CustomerAccountAssignmentGroup: assignmentGroup },
+    });
+    const CHANNEL_CONFIG = {
+      defaults: {
+        BusinessPartner: { BusinessPartnerCategory: '2', BusinessPartnerGrouping: 'ZC01' },
+        Customer: { CustomerAccountGroup: 'ZC01' },
+        CustomerSalesArea: { Currency: 'GTQ' },
+      },
+      byDistributionChannel: {
+        '01': overlay('ZC01', '12100001', '01'),
+        '02': overlay('ZC02', '12100002', '02'),
+        '03': overlay('ZC03', '12100003', '01'),
+      },
+    };
+    const build = (channel, mappedCompany = {}, extra = {}) => buildS4BusinessPartnerCreatePayload({
+      mappedCompany: { BusinessPartnerFullName: 'ACME S.A.', ...mappedCompany },
+      creationConfig: CHANNEL_CONFIG,
+      salesArea: { ...SALES_AREA, distributionChannel: channel },
+      ...extra,
+    });
+
+    it.each([
+      ['01', 'ZC01', '12100001', '01'],
+      ['02', 'ZC02', '12100002', '02'],
+      ['03', 'ZC03', '12100003', '01'],
+    ])('applies the channel %s row to the payload', (channel, grouping, account, assignmentGroup) => {
+      const payload = build(channel, { 'to_Customer.to_CustomerCompany.CompanyCode': '1000' });
+
+      expect(payload.BusinessPartnerGrouping).toBe(grouping);
+      expect(payload.to_Customer.to_CustomerCompany).toEqual([
+        { CompanyCode: '1000', ReconciliationAccount: account },
+      ]);
+      expect(payload.to_Customer.to_CustomerSalesArea[0]).toMatchObject({
+        Currency: 'GTQ',
+        DistributionChannel: channel,
+        CustomerAccountAssignmentGroup: assignmentGroup,
+      });
+    });
+
+    it('keeps the mapped CompanyCode when the overlay carries the reconciliation account', () => {
+      const payload = build('02', { 'to_Customer.to_CustomerCompany.CompanyCode': '2000' });
+
+      expect(payload.to_Customer.to_CustomerCompany[0].CompanyCode).toBe('2000');
+    });
+
+    it('creates the company entry from the overlay when nothing was mapped', () => {
+      const payload = build('01');
+
+      expect(payload.to_Customer.to_CustomerCompany).toEqual([{ ReconciliationAccount: '12100001' }]);
+    });
+
+    it('wins over a mapped value in the company entry and the sales area', () => {
+      const payload = build('02', {
+        'to_Customer.to_CustomerCompany.ReconciliationAccount': '99999999',
+        'to_Customer.to_CustomerSalesArea.CustomerAccountAssignmentGroup': '07',
+        BusinessPartnerGrouping: 'ZZZZ',
+      });
+
+      expect(payload.to_Customer.to_CustomerCompany[0].ReconciliationAccount).toBe('12100002');
+      expect(payload.to_Customer.to_CustomerSalesArea[0].CustomerAccountAssignmentGroup).toBe('02');
+      expect(payload.BusinessPartnerGrouping).toBe('ZC02');
+    });
+
+    it('wins over the defaults', () => {
+      const payload = build('02');
+
+      expect(payload.BusinessPartnerCategory).toBe('2');
+      expect(payload.BusinessPartnerGrouping).toBe('ZC02');
+    });
+
+    it('merges into the defaults company entry without dropping its other fields', () => {
+      const payload = build('02', {}, {
+        creationConfig: {
+          ...CHANNEL_CONFIG,
+          defaults: { ...CHANNEL_CONFIG.defaults, CustomerCompany: { CompanyCode: '1000' } },
+        },
+      });
+
+      expect(payload.to_Customer.to_CustomerCompany).toEqual([
+        { CompanyCode: '1000', ReconciliationAccount: '12100002' },
+      ]);
+    });
+
+    it('applies to person partners too', () => {
+      const payload = build('02', { FirstName: 'Ana', LastName: 'Perez' }, { category: 'person' });
+
+      expect(payload.BusinessPartnerGrouping).toBe('ZC02');
+      expect(payload.to_Customer.to_CustomerSalesArea[0].CustomerAccountAssignmentGroup).toBe('02');
+    });
+
+    it('leaves the payload as today and warns when the channel is not in the table', () => {
+      const logger = { warn: jest.fn() };
+      const withTable = build('09', { 'to_Customer.to_CustomerCompany.CompanyCode': '1000' }, { logger });
+      const withoutTable = buildS4BusinessPartnerCreatePayload({
+        mappedCompany: {
+          BusinessPartnerFullName: 'ACME S.A.',
+          'to_Customer.to_CustomerCompany.CompanyCode': '1000',
+        },
+        creationConfig: { defaults: CHANNEL_CONFIG.defaults },
+        salesArea: { ...SALES_AREA, distributionChannel: '09' },
+      });
+
+      expect(withTable).toEqual(withoutTable);
+      expect(logger.warn).toHaveBeenCalledWith(expect.objectContaining({ distributionChannel: '09' }));
+    });
+
+    it('does not warn when the tenant has no channel table at all', () => {
+      const logger = { warn: jest.fn() };
+
+      buildS4BusinessPartnerCreatePayload({
+        mappedCompany: { BusinessPartnerFullName: 'ACME S.A.' },
+        creationConfig: { defaults: CHANNEL_CONFIG.defaults, byDistributionChannel: {} },
+        salesArea: SALES_AREA,
+        logger,
+      });
+
+      expect(logger.warn).not.toHaveBeenCalled();
     });
   });
 });

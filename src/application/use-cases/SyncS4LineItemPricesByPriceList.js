@@ -1,5 +1,16 @@
 import { resolveS4PriceForMaterial } from '#domain/prices/s4-price-resolution.service.js';
 import { buildLineItemPriceNoteBody } from '#domain/prices/lineItemPriceNote.service.js';
+import {
+  createSelectedWarehouseBatchLookup,
+  listSelectedWarehouseBatchPropertyNames,
+} from '#domain/batches/selected-warehouse-batch.service.js';
+import { projectSelectedWarehouseBatchProperties } from '#domain/batches/projections/line-item-properties.projection.js';
+import {
+  buildSelectedWarehouseStockKey,
+  isWarehouseAllowedForPlants,
+  resolvePlantsForSalesOrganization,
+} from '#domain/warehouses/selected-warehouse-stock.service.js';
+import { parseSelectedWarehouseValue } from '#domain/warehouses/selected-warehouse-value.service.js';
 import { normalizeNumber, toNonEmptyString } from '#shared/utils/string.utils.js';
 
 const NO_PRICE_REASON = 'no ZPR0 condition record for the customer price list,'
@@ -97,6 +108,22 @@ export class SyncS4LineItemPricesByPriceList {
     createSapCallRecorder = () => ({ record: (_options, run) => run(), calls: [], droppedCalls: 0 }),
     notifyLineItemPriceOutcome,
     dateProvider,
+    // Opcionales: sin resolver no se consulta stock y el comportamiento es el de siempre.
+    // `lineItemStockResolver` expone `resolveStockProperties({ sapConfig, tenantModels,
+    // itemCodes })` -> Map<itemCode, { propiedad: número }>. `listWritableLineItemPropertyNames`
+    // es `({ token }) => Promise<Set<string>>`; sin ella no se filtran las propiedades.
+    lineItemStockResolver = null,
+    listWritableLineItemPropertyNames = null,
+    // Opcionales, "stock de la bodega seleccionada": `selectedWarehouseConfigRepository` expone
+    // `getConfig({ tenantModels })` -> config normalizada o null (feature apagada);
+    // `selectedWarehouseStockResolver` expone `resolveStock({ sapConfig, plants, storageLocations,
+    // itemCodes })` -> Map<clave, cantidad>. Sin alguno de los dos no se hace nada.
+    selectedWarehouseConfigRepository = null,
+    selectedWarehouseStockResolver = null,
+    // Optional: `selectedWarehouseBatchResolver.resolveBatchRows({ sapConfig, plants,
+    // storageLocations, itemCodes })` -> { stockRows, batchRows }. Only used when the stock config
+    // has an active `batchExpiry` block.
+    selectedWarehouseBatchResolver = null,
     logger = { warn: () => {} },
   }) {
     // Sin default: la fecha decide qué condiciones de SAP están vigentes, y un default silencioso
@@ -123,12 +150,398 @@ export class SyncS4LineItemPricesByPriceList {
     this.createSapCallRecorder = createSapCallRecorder;
     this.notifyLineItemPriceOutcome = notifyLineItemPriceOutcome;
     this.dateProvider = dateProvider;
+    this.lineItemStockResolver = lineItemStockResolver;
+    this.listWritableLineItemPropertyNames = listWritableLineItemPropertyNames;
+    this.selectedWarehouseConfigRepository = selectedWarehouseConfigRepository;
+    this.selectedWarehouseStockResolver = selectedWarehouseStockResolver;
+    this.selectedWarehouseBatchResolver = selectedWarehouseBatchResolver;
     this.logger = logger;
+  }
+
+  // Stock de la bodega (ubicación de almacén) que el asesor eligió en cada línea, en UNA propiedad
+  // configurable. NUNCA lanza: es un complemento del precio y cualquier fallo (config, S/4,
+  // HubSpot) se registra y se audita sin tocar el resultado. Sin config activa no hace nada ni
+  // llama a S/4; una línea sin bodega elegida se omite en silencio. El stock en 0 se escribe.
+  // Devuelve el bloque de audit, o null si no había nada que hacer.
+  async attachSelectedWarehouseStock({
+    enrichedLineItems, lineItems, salesOrganization, callRecorder, sapConfig, tenantModels,
+    token, tenantKey, dealId,
+  }) {
+    if (!this.selectedWarehouseConfigRepository || !this.selectedWarehouseStockResolver) {
+      return null;
+    }
+
+    try {
+      const config = await this.selectedWarehouseConfigRepository.getConfig({ tenantModels });
+
+      if (!config) {
+        return null;
+      }
+
+      const sourceById = new Map(lineItems.map((lineItem) => [toNonEmptyString(lineItem?.id), lineItem]));
+      const rawSelections = enrichedLineItems
+        .map((lineItem) => {
+          const source = sourceById.get(lineItem.id);
+          const value = toNonEmptyString(
+            source?.properties?.[config.selectedWarehouseProperty]
+              ?? source?.[config.selectedWarehouseProperty]
+          );
+
+          return value ? { lineItem, value } : null;
+        })
+        .filter(Boolean);
+
+      if (rawSelections.length === 0) {
+        return null;
+      }
+
+      const plants = resolvePlantsForSalesOrganization(config, salesOrganization);
+
+      if (plants.length === 0) {
+        this.logger.warn?.({
+          msg: 'S4 line item prices: selected warehouse stock skipped, no plant for the sales organization',
+          tenantKey,
+          dealId,
+          salesOrganization,
+        });
+
+        return { warnings: [{ code: 'plantNotResolved', message: 'No plant for the sales organization' }] };
+      }
+
+      // HubSpot rechaza el lote ENTERO si una propiedad no existe: se verifica antes de gastar la
+      // llamada a S/4.
+      const writable = this.listWritableLineItemPropertyNames
+        ? await this.listWritableLineItemPropertyNames({ token })
+        : null;
+
+      if (writable && !writable.has(config.stockProperty)) {
+        this.logger.warn?.({
+          msg: 'S4 line item prices: selected warehouse stock skipped, property not writable',
+          tenantKey,
+          dealId,
+          property: config.stockProperty,
+        });
+
+        return {
+          warnings: [{
+            code: 'stockPropertyNotWritable',
+            property: config.stockProperty,
+            message: `Stock property "${config.stockProperty}" does not exist or is read-only on line items; skipped`,
+          }],
+        };
+      }
+
+      // Lines that cannot be served (malformed value, plant that is not the deal's, location outside
+      // the allowlist) are cleared, never read from S/4, and audited; the rest are "selections".
+      const selections = [];
+      const warnings = [];
+      const clearedProperties = {
+        [config.stockProperty]: '',
+        ...(config.batchExpiry
+          ? Object.fromEntries(listSelectedWarehouseBatchPropertyNames(config.batchExpiry).map((name) => [name, '']))
+          : {}),
+      };
+      const toClear = [];
+
+      for (const { lineItem, value } of rawSelections) {
+        const parsed = parseSelectedWarehouseValue(value);
+
+        if (!parsed) {
+          warnings.push({
+            code: 'warehouseValueInvalid',
+            lineItemId: lineItem.id,
+            value,
+            message: `Selected warehouse value "${value}" is not PLANT-LOCATION or a storage location; skipped`,
+          });
+          continue;
+        }
+
+        const linePlants = parsed.plant ? [parsed.plant] : plants;
+        const detail = {
+          lineItemId: lineItem.id, value, plant: parsed.plant ?? plants.join(','), location: parsed.location,
+        };
+
+        if (parsed.plant && !plants.includes(parsed.plant)) {
+          warnings.push({
+            code: 'warehousePlantMismatch',
+            ...detail,
+            message: `Plant ${parsed.plant} of the selected warehouse is not the deal plant (${plants.join(',')})`,
+          });
+          toClear.push(lineItem);
+        } else if (!isWarehouseAllowedForPlants(config, linePlants, parsed.location)) {
+          warnings.push({
+            code: 'warehouseNotAllowed',
+            ...detail,
+            message: `Storage location ${parsed.location} is not allowed for plant ${detail.plant}`,
+          });
+          toClear.push(lineItem);
+        } else {
+          selections.push({
+            lineItem, storageLocation: parsed.location, plants: linePlants,
+          });
+        }
+      }
+
+      if (warnings.length > 0) {
+        this.logger.warn?.({
+          msg: 'S4 line item prices: selected warehouse lines not served',
+          tenantKey,
+          dealId,
+          warnings: warnings.map(({ code, lineItemId, value }) => ({ code, lineItemId, value })),
+        });
+      }
+
+      for (const lineItem of toClear) {
+        const names = Object.keys(clearedProperties).filter((name) => !writable || writable.has(name));
+
+        lineItem.warehouseStockProperties = {
+          ...(lineItem.warehouseStockProperties ?? {}),
+          ...Object.fromEntries(names.map((name) => [name, clearedProperties[name]])),
+        };
+      }
+
+      if (selections.length === 0) {
+        return { warnings, plants, lineCount: 0 };
+      }
+
+      const readPlants = [...new Set(selections.flatMap((entry) => entry.plants))];
+      const storageLocations = [...new Set(selections.map((entry) => entry.storageLocation))];
+      const itemCodes = [...new Set(selections.map((entry) => entry.lineItem.itemCode))];
+      // Plain object en lugar de Map: el grabador serializa la respuesta al audit.
+      const stock = new Map(Object.entries(await callRecorder.record(
+        {
+          target: 'sap',
+          method: 'GET',
+          path: '/API_MATERIAL_STOCK_SRV/A_MatlStkInAcctMod',
+          params: { plants: readPlants.join(','), storageLocations: storageLocations.join(','), materials: itemCodes.join(',') },
+        },
+        async () => Object.fromEntries(await this.selectedWarehouseStockResolver.resolveStock({
+          sapConfig, plants: readPlants, storageLocations, itemCodes,
+        }))
+      )));
+
+      for (const { lineItem, storageLocation, plants: linePlants } of selections) {
+        const total = linePlants.reduce((sum, plant) => sum + (stock.get(buildSelectedWarehouseStockKey({
+          material: lineItem.itemCode, plant, storageLocation,
+        })) ?? 0), 0);
+
+        lineItem.warehouseStockProperties = {
+          ...(lineItem.warehouseStockProperties ?? {}),
+          [config.stockProperty]: Math.round(total * 1000) / 1000,
+        };
+      }
+
+      const audit = { warnings, plants: readPlants, lineCount: selections.length };
+
+      if (config.batchExpiry && this.selectedWarehouseBatchResolver) {
+        audit.batchExpiry = await this.attachSelectedWarehouseBatchExpiry({
+          batchConfig: config.batchExpiry,
+          selections,
+          plants: readPlants,
+          writable,
+          callRecorder,
+          sapConfig,
+          tenantKey,
+          dealId,
+        });
+      }
+
+      return audit;
+    } catch (error) {
+      this.logger.warn?.({
+        msg: 'S4 line item prices: selected warehouse stock could not be resolved; writing prices only',
+        tenantKey,
+        dealId,
+        error: error.message,
+      });
+
+      return { warnings: [], error: { message: error.message } };
+    }
+  }
+
+  // Batch expiry of the selected warehouse, written next to the stock value. NUNCA lanza: any error
+  // is logged and returned as an audit block, and the line is left without batch information (the
+  // stock, the price and the deal amount are not affected). Properties are only assigned once every
+  // line was computed, so a failure never leaves half of the lines updated. One batch read per run
+  // for all the lines. Returns the audit block.
+  async attachSelectedWarehouseBatchExpiry({
+    batchConfig, selections, plants, writable, callRecorder, sapConfig, tenantKey, dealId,
+  }) {
+    try {
+      const names = listSelectedWarehouseBatchPropertyNames(batchConfig);
+      const skipped = writable ? names.filter((name) => !writable.has(name)) : [];
+      const warnings = skipped.map((property) => ({
+        code: 'batchPropertyNotWritable',
+        property,
+        message: `Batch property "${property}" does not exist or is read-only on line items; skipped`,
+      }));
+
+      if (warnings.length > 0) {
+        this.logger.warn?.({
+          msg: 'S4 line item prices: batch expiry properties skipped, not writable on line items',
+          tenantKey,
+          dealId,
+          properties: skipped,
+        });
+      }
+
+      if (skipped.length === names.length) {
+        return { warnings };
+      }
+
+      const storageLocations = [...new Set(selections.map((entry) => entry.storageLocation))];
+      const itemCodes = [...new Set(selections.map((entry) => entry.lineItem.itemCode))];
+      let rows = null;
+
+      // The recorded response is a summary: the raw rows (the whole batch master of the materials)
+      // do not belong in the audit.
+      await callRecorder.record(
+        {
+          target: 'sap',
+          method: 'GET',
+          path: '/API_BATCH_SRV/Batch',
+          params: { plants: plants.join(','), storageLocations: storageLocations.join(','), materials: itemCodes.join(',') },
+        },
+        async () => {
+          rows = await this.selectedWarehouseBatchResolver.resolveBatchRows({
+            sapConfig, plants, storageLocations, itemCodes,
+          });
+
+          return { stockRows: rows.stockRows.length, batchRows: rows.batchRows.length };
+        }
+      );
+
+      const now = this.dateProvider();
+      // A line may be scoped to a single plant (PLANT-LOCATION value): one lookup per plant set.
+      const lookups = new Map();
+      const lookupFor = (linePlants = plants) => {
+        const lookupKey = linePlants.join(',');
+
+        if (!lookups.has(lookupKey)) {
+          lookups.set(lookupKey, createSelectedWarehouseBatchLookup({
+            stockRows: rows.stockRows, batchRows: rows.batchRows, plants: linePlants, config: batchConfig, now,
+          }));
+        }
+
+        return lookups.get(lookupKey);
+      };
+      const computed = selections.map(({ lineItem, storageLocation, plants: linePlants }) => ({
+        lineItem,
+        properties: Object.fromEntries(Object.entries(projectSelectedWarehouseBatchProperties({
+          batches: lookupFor(linePlants)(lineItem.itemCode, storageLocation),
+          config: batchConfig,
+        })).filter(([name]) => !skipped.includes(name))),
+      }));
+
+      for (const { lineItem, properties } of computed) {
+        lineItem.warehouseStockProperties = { ...(lineItem.warehouseStockProperties ?? {}), ...properties };
+      }
+
+      return { warnings, lineCount: selections.length };
+    } catch (error) {
+      this.logger.warn?.({
+        msg: 'S4 line item prices: selected warehouse batch expiry could not be resolved; writing without it',
+        tenantKey,
+        dealId,
+        error: error.message,
+      });
+
+      return { warnings: [], error: { message: error.message } };
+    }
+  }
+
+  // Adjunta `warehouseStockProperties` a las líneas ya valorizadas. NUNCA lanza: el stock es un
+  // complemento del precio, y cualquier fallo se registra, se audita y se descarta para que el
+  // precio se escriba igual. HubSpot rechaza el lote ENTERO si una propiedad no existe, así que
+  // las propiedades se filtran contra las escribibles del portal (sin cambiarles el nombre: la
+  // integración no altera datos del cliente) y las omitidas quedan como aviso en el audit.
+  // Devuelve el bloque de audit, o null si no había nada que hacer.
+  async attachWarehouseStock({
+    enrichedLineItems, callRecorder, sapConfig, tenantModels, token, tenantKey, dealId,
+  }) {
+    if (!this.lineItemStockResolver || enrichedLineItems.length === 0) {
+      return null;
+    }
+
+    const itemCodes = [...new Set(enrichedLineItems.map((lineItem) => lineItem.itemCode))];
+
+    try {
+      // Plain object en lugar de Map: el grabador serializa la respuesta al audit.
+      const stockByItemCode = new Map(Object.entries(await callRecorder.record(
+        {
+          target: 'sap',
+          method: 'GET',
+          path: '/API_MATERIAL_STOCK_SRV/A_MatlStkInAcctMod',
+          params: { materials: itemCodes.join(',') },
+        },
+        async () => Object.fromEntries(
+          await this.lineItemStockResolver.resolveStockProperties({
+            sapConfig,
+            tenantModels,
+            itemCodes,
+          })
+        )
+      )));
+
+      if (![...stockByItemCode.values()].some((props) => Object.keys(props ?? {}).length > 0)) {
+        return null;
+      }
+
+      const writable = this.listWritableLineItemPropertyNames
+        ? await this.listWritableLineItemPropertyNames({ token })
+        : null;
+      const skipped = new Set();
+
+      for (const lineItem of enrichedLineItems) {
+        const properties = Object.entries(stockByItemCode.get(lineItem.itemCode) ?? {})
+          .filter(([name]) => {
+            if (!writable || writable.has(name)) {
+              return true;
+            }
+            skipped.add(name);
+            return false;
+          });
+
+        if (properties.length > 0) {
+          lineItem.warehouseStockProperties = Object.fromEntries(properties);
+        }
+      }
+
+      const warnings = [...skipped].map((property) => ({
+        code: 'stockPropertyNotWritable',
+        property,
+        message: `Stock property "${property}" does not exist or is read-only on line items; skipped`,
+      }));
+
+      if (warnings.length > 0) {
+        this.logger.warn?.({
+          msg: 'S4 line item prices: stock properties skipped, not writable on line items',
+          tenantKey,
+          dealId,
+          properties: [...skipped],
+        });
+      }
+
+      return { warnings };
+    } catch (error) {
+      this.logger.warn?.({
+        msg: 'S4 line item prices: warehouse stock could not be resolved; writing prices only',
+        tenantKey,
+        dealId,
+        error: error.message,
+      });
+
+      return { warnings: [], error: { message: error.message } };
+    }
   }
 
   async execute(payload, { tenantModels, tenant, tenantKey }) {
     const dealId = toNonEmptyString(payload?.dealId);
     const customer = toNonEmptyString(payload?.customer);
+    // Negocio con company/contacto asociados pero sin idsap (cliente nuevo): se valoriza con la
+    // lista por defecto del área, sin consultar el maestro de clientes de SAP. Exige la marca
+    // explícita del webhook; un `customer` vacío sin ella sigue siendo un error.
+    const isNewCustomer = !customer && payload?.customerWithoutIdsap === true;
     const salesOrganization = toNonEmptyString(payload?.salesOrganization)?.toUpperCase() ?? null;
     // Sin `toUpperCase`: SAP devuelve el canal como '01' y así entra al $filter y a la clave del
     // mapa de listas por defecto.
@@ -152,6 +565,7 @@ export class SyncS4LineItemPricesByPriceList {
     let priceListClient = null;
     let noteContext = {
       customer,
+      newCustomer: isNewCustomer,
       salesArea: null,
       priceListType: null,
       reasonCode: null,
@@ -163,7 +577,7 @@ export class SyncS4LineItemPricesByPriceList {
         throw new Error('dealId is required');
       }
 
-      if (!customer) {
+      if (!customer && !isNewCustomer) {
         throw new Error('customer is required');
       }
 
@@ -228,23 +642,33 @@ export class SyncS4LineItemPricesByPriceList {
         tenantKey,
       };
       priceListClient = this.createPriceListClient({ sapConfig });
-      const salesAreaRows = await callRecorder.record(
-        {
-          target: 'sap',
-          method: 'GET',
-          path: '/API_BUSINESS_PARTNER/A_CustomerSalesArea',
-          params: { customer, salesOrganization, distributionChannel },
-        },
-        () => priceListClient.fetchCustomerSalesAreas(customer, {
-          salesOrganization,
-          distributionChannel,
-        })
-      );
-      const salesAreaRow = chooseSalesAreaRow(
-        Array.isArray(salesAreaRows) ? salesAreaRows : [],
-        { customer, salesOrganization, distributionChannel }
-      );
-      const salesArea = toSalesArea(salesAreaRow);
+      // Cliente nuevo: no hay fila de área de ventas que consultar. La organización y el canal los
+      // declara el negocio y alcanzan para filtrar las condiciones (S4PriceListClient sólo usa
+      // esos dos campos); la división no entra al filtro, así que va en null en vez de inventarla.
+      let salesAreaRow = null;
+
+      if (!isNewCustomer) {
+        const salesAreaRows = await callRecorder.record(
+          {
+            target: 'sap',
+            method: 'GET',
+            path: '/API_BUSINESS_PARTNER/A_CustomerSalesArea',
+            params: { customer, salesOrganization, distributionChannel },
+          },
+          () => priceListClient.fetchCustomerSalesAreas(customer, {
+            salesOrganization,
+            distributionChannel,
+          })
+        );
+        salesAreaRow = chooseSalesAreaRow(
+          Array.isArray(salesAreaRows) ? salesAreaRows : [],
+          { customer, salesOrganization, distributionChannel }
+        );
+      }
+
+      const salesArea = isNewCustomer
+        ? { salesOrganization, distributionChannel, division: null }
+        : toSalesArea(salesAreaRow);
       // Vacío es un dato, no un error: 391 clientes del sistema no tienen lista asignada.
       //
       // Se guardan SEPARADAS la lista del cliente y la efectiva: al dominio se le pasa la del
@@ -412,12 +836,36 @@ export class SyncS4LineItemPricesByPriceList {
         });
       }
 
+      const warehouseStock = await this.attachWarehouseStock({
+        enrichedLineItems,
+        callRecorder,
+        sapConfig,
+        tenantModels,
+        token,
+        tenantKey,
+        dealId,
+      });
+
+      const selectedWarehouseStock = await this.attachSelectedWarehouseStock({
+        enrichedLineItems,
+        lineItems,
+        salesOrganization,
+        callRecorder,
+        sapConfig,
+        tenantModels,
+        token,
+        tenantKey,
+        dealId,
+      });
+
       auditTrail.rounds = [{
         salesArea,
         customerPriceListType,
         effectivePriceListType,
         enrichedLineItems,
         skippedLineItems,
+        ...(warehouseStock ? { warehouseStock } : {}),
+        ...(selectedWarehouseStock ? { selectedWarehouseStock } : {}),
       }];
 
       if (enrichedLineItems.length === 0) {

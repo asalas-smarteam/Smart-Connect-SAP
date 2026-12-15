@@ -78,6 +78,10 @@ export const DEFAULT_INVOICE_MAPPINGS = [
   { sourceField: 'UpdateTime', targetField: 'update_time', sourceContext: 'businessPartner' },
 ];
 
+// Deliveries are read through the same invoice-like path (DocumentLines drive the lineage to
+// the order), so they share the invoice defaults.
+export const DEFAULT_DELIVERY_MAPPINGS = DEFAULT_INVOICE_MAPPINGS;
+
 // --- SAP S/4HANA -----------------------------------------------------------
 // Field names and navigation paths validated against a live Gateway. The
 // mapping layer resolves dotted paths and steps into arrays automatically
@@ -310,6 +314,20 @@ export async function ensureDefaultInvoiceMappings({ FieldMapping, clientConfig 
     clientConfig,
     mappings: DEFAULT_INVOICE_MAPPINGS,
     objectType: 'invoice',
+    editable: false,
+  });
+}
+
+export async function ensureDefaultDeliveryMappings({ FieldMapping, clientConfig }) {
+  if (clientConfig?.objectType !== 'delivery') {
+    return;
+  }
+
+  await ensureDefaultMappings({
+    FieldMapping,
+    clientConfig,
+    mappings: DEFAULT_DELIVERY_MAPPINGS,
+    objectType: 'delivery',
     editable: false,
   });
 }
