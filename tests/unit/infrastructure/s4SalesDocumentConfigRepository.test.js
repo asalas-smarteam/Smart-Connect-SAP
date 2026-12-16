@@ -139,6 +139,11 @@ describe('S4SalesDocumentConfigRepository', () => {
       byDistributionChannel: {},
       bySalesOrganization: {},
       uppercaseOrganizationName: false,
+      extendExisting: {
+        enabled: false,
+        companyFields: ['ReconciliationAccount', 'PaymentTerms'],
+        salesAreaFields: ['PaymentTerms', 'CustomerPricingProcedure'],
+      },
     });
   });
 
@@ -209,6 +214,11 @@ describe('S4SalesDocumentConfigRepository', () => {
       byDistributionChannel: {},
       bySalesOrganization: {},
       uppercaseOrganizationName: false,
+      extendExisting: {
+        enabled: false,
+        companyFields: ['ReconciliationAccount', 'PaymentTerms'],
+        salesAreaFields: ['PaymentTerms', 'CustomerPricingProcedure'],
+      },
     });
   });
 
@@ -257,6 +267,11 @@ describe('S4SalesDocumentConfigRepository', () => {
       byDistributionChannel: {},
       bySalesOrganization: {},
       uppercaseOrganizationName: false,
+      extendExisting: {
+        enabled: false,
+        companyFields: ['ReconciliationAccount', 'PaymentTerms'],
+        salesAreaFields: ['PaymentTerms', 'CustomerPricingProcedure'],
+      },
     });
   });
 
@@ -328,6 +343,66 @@ describe('S4SalesDocumentConfigRepository', () => {
     it.each([['true'], [1], ['yes'], [null], [{}]])('normalizes %p to false', async (value) => {
       await expect(readConfig({ uppercaseOrganizationName: value }))
         .resolves.toHaveProperty('uppercaseOrganizationName', false);
+    });
+  });
+
+  describe('extendExisting', () => {
+    const readConfig = (value) => repository.getBusinessPartnerCreationConfig({
+      tenantModels: buildTenantModels({ [S4_BUSINESS_PARTNER_CREATION_CONFIG_KEY]: { value } }),
+    });
+    const DISABLED = {
+      enabled: false,
+      companyFields: ['ReconciliationAccount', 'PaymentTerms'],
+      salesAreaFields: ['PaymentTerms', 'CustomerPricingProcedure'],
+    };
+
+    it('is disabled when the block is absent', async () => {
+      await expect(readConfig({ defaults: {} })).resolves.toHaveProperty('extendExisting', DISABLED);
+    });
+
+    it('is disabled when there is no stored configuration at all', async () => {
+      const config = await repository.getBusinessPartnerCreationConfig({ tenantModels: buildTenantModels({}) });
+      expect(config.extendExisting).toEqual(DISABLED);
+    });
+
+    it('enables with the default field lists when only enabled is given', async () => {
+      await expect(readConfig({ extendExisting: { enabled: true } })).resolves.toHaveProperty(
+        'extendExisting',
+        { ...DISABLED, enabled: true }
+      );
+    });
+
+    it.each([['true'], [1], [null], [{}]])('keeps %p disabled (only literal true opts in)', async (enabled) => {
+      const config = await readConfig({ extendExisting: { enabled } });
+      expect(config.extendExisting.enabled).toBe(false);
+    });
+
+    it.each([['oops'], [['x']], [null], [7]])('ignores a non-object block %p', async (block) => {
+      const config = await readConfig({ extendExisting: block });
+      expect(config.extendExisting).toEqual(DISABLED);
+    });
+
+    it('uses configured field lists, dropping junk entries', async () => {
+      const config = await readConfig({
+        extendExisting: {
+          enabled: true,
+          companyFields: ['PaymentTerms', '', 5, null, ' ReconciliationAccount '],
+          salesAreaFields: ['Incoterms'],
+        },
+      });
+      expect(config.extendExisting).toEqual({
+        enabled: true,
+        companyFields: ['PaymentTerms', 'ReconciliationAccount'],
+        salesAreaFields: ['Incoterms'],
+      });
+    });
+
+    it('falls back to the default lists when a list is empty or not an array', async () => {
+      const config = await readConfig({
+        extendExisting: { enabled: true, companyFields: [], salesAreaFields: 'PaymentTerms' },
+      });
+      expect(config.extendExisting.companyFields).toEqual(DISABLED.companyFields);
+      expect(config.extendExisting.salesAreaFields).toEqual(DISABLED.salesAreaFields);
     });
   });
 
