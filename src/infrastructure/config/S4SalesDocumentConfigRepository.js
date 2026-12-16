@@ -27,7 +27,17 @@ function toStringList(value) {
 }
 
 const EXTEND_EXISTING_COMPANY_FIELDS = ['ReconciliationAccount', 'PaymentTerms'];
-const EXTEND_EXISTING_SALES_AREA_FIELDS = ['PaymentTerms', 'CustomerPricingProcedure'];
+// A_CustomerSalesArea names the payment terms CustomerPaymentTerms, unlike A_CustomerCompany
+// (PaymentTerms). The first six are mandatory for SAP to accept a sales area (KNVV).
+const EXTEND_EXISTING_SALES_AREA_FIELDS = [
+  'Currency',
+  'SupplyingPlant',
+  'ShippingCondition',
+  'CustomerPaymentTerms',
+  'SalesGroup',
+  'CustomerAccountAssignmentGroup',
+  'CustomerPricingProcedure',
+];
 
 // Field names must be real strings: toStringList would coerce 5 or {} into "5" / "[object Object]".
 function toFieldNameList(value) {

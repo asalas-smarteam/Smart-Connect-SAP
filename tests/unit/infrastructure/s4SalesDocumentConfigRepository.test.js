@@ -142,7 +142,7 @@ describe('S4SalesDocumentConfigRepository', () => {
       extendExisting: {
         enabled: false,
         companyFields: ['ReconciliationAccount', 'PaymentTerms'],
-        salesAreaFields: ['PaymentTerms', 'CustomerPricingProcedure'],
+        salesAreaFields: ['Currency', 'SupplyingPlant', 'ShippingCondition', 'CustomerPaymentTerms', 'SalesGroup', 'CustomerAccountAssignmentGroup', 'CustomerPricingProcedure'],
       },
     });
   });
@@ -217,7 +217,7 @@ describe('S4SalesDocumentConfigRepository', () => {
       extendExisting: {
         enabled: false,
         companyFields: ['ReconciliationAccount', 'PaymentTerms'],
-        salesAreaFields: ['PaymentTerms', 'CustomerPricingProcedure'],
+        salesAreaFields: ['Currency', 'SupplyingPlant', 'ShippingCondition', 'CustomerPaymentTerms', 'SalesGroup', 'CustomerAccountAssignmentGroup', 'CustomerPricingProcedure'],
       },
     });
   });
@@ -270,7 +270,7 @@ describe('S4SalesDocumentConfigRepository', () => {
       extendExisting: {
         enabled: false,
         companyFields: ['ReconciliationAccount', 'PaymentTerms'],
-        salesAreaFields: ['PaymentTerms', 'CustomerPricingProcedure'],
+        salesAreaFields: ['Currency', 'SupplyingPlant', 'ShippingCondition', 'CustomerPaymentTerms', 'SalesGroup', 'CustomerAccountAssignmentGroup', 'CustomerPricingProcedure'],
       },
     });
   });
@@ -353,7 +353,7 @@ describe('S4SalesDocumentConfigRepository', () => {
     const DISABLED = {
       enabled: false,
       companyFields: ['ReconciliationAccount', 'PaymentTerms'],
-      salesAreaFields: ['PaymentTerms', 'CustomerPricingProcedure'],
+      salesAreaFields: ['Currency', 'SupplyingPlant', 'ShippingCondition', 'CustomerPaymentTerms', 'SalesGroup', 'CustomerAccountAssignmentGroup', 'CustomerPricingProcedure'],
     };
 
     it('is disabled when the block is absent', async () => {

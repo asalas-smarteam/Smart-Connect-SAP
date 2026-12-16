@@ -4,25 +4,35 @@ import { PermanentWebhookError } from '../../../src/shared/errors/index.js';
 
 const SALES_AREA = { salesOrganization: 'ORGA', distributionChannel: '01', division: '00' };
 
+// Sales-area names differ from the company-level ones: A_CustomerSalesArea carries
+// CustomerPaymentTerms while A_CustomerCompany carries PaymentTerms.
+const SALES_AREA_FIELDS = [
+  'Currency', 'SupplyingPlant', 'ShippingCondition', 'CustomerPaymentTerms',
+  'SalesGroup', 'CustomerAccountAssignmentGroup', 'CustomerPricingProcedure',
+];
+
 const ENABLED_CONFIG = {
   defaults: { CustomerCompany: { CompanyCode: '1000' } },
   extendExisting: {
     enabled: true,
     companyFields: ['ReconciliationAccount', 'PaymentTerms'],
-    salesAreaFields: ['PaymentTerms', 'CustomerPricingProcedure'],
+    salesAreaFields: [...SALES_AREA_FIELDS],
   },
 };
 
 const COMPANY_1000 = { CompanyCode: '1000', ReconciliationAccount: '0012100000', PaymentTerms: 'Z030' };
 const COMPANY_2000 = { CompanyCode: '2000', ReconciliationAccount: '0013100000', PaymentTerms: 'Z060' };
+const AREA_VALUES = {
+  Currency: 'USD', SupplyingPlant: 'P100', ShippingCondition: '01', CustomerPaymentTerms: 'Z045',
+  SalesGroup: '001', CustomerAccountAssignmentGroup: '01', CustomerPricingProcedure: '1',
+};
 const AREA_ORGA_02 = {
-  SalesOrganization: 'ORGA', DistributionChannel: '02', Division: '00',
-  PaymentTerms: 'Z045', CustomerPricingProcedure: '1',
+  SalesOrganization: 'ORGA', DistributionChannel: '02', Division: '00', ...AREA_VALUES,
 };
 const AREA_MATCH = { ...AREA_ORGA_02, DistributionChannel: '01' };
 const AREA_OTHER_ORG = {
   SalesOrganization: 'ORGB', DistributionChannel: '01', Division: '00',
-  PaymentTerms: 'Z090', CustomerPricingProcedure: '9',
+  ...AREA_VALUES, Currency: 'EUR', CustomerPaymentTerms: 'Z090', CustomerPricingProcedure: '9',
 };
 
 function customer({ companies = [], areas = [] } = {}) {
@@ -128,7 +138,7 @@ describe('S4BusinessPartnerExtender', () => {
       path: '/API_BUSINESS_PARTNER/A_CustomerSalesArea',
       body: {
         Customer: '100053', SalesOrganization: 'ORGA', DistributionChannel: '01', Division: '00',
-        PaymentTerms: 'Z045', CustomerPricingProcedure: '1',
+        ...AREA_VALUES,
       },
     }]);
     expect(result.extended).toEqual({ company: false, salesArea: true });
@@ -139,7 +149,7 @@ describe('S4BusinessPartnerExtender', () => {
 
     await run(extender);
 
-    expect(writes(request)[0].body).toMatchObject({ PaymentTerms: 'Z090', CustomerPricingProcedure: '9' });
+    expect(writes(request)[0].body).toMatchObject({ Currency: 'EUR', CustomerPaymentTerms: 'Z090', CustomerPricingProcedure: '9' });
   });
 
   it('extends both, company before sales area', async () => {
@@ -288,5 +298,140 @@ describe('S4BusinessPartnerExtender', () => {
     await run(extender);
 
     expect(request.mock.calls.filter(([arg]) => arg.method === 'get')).toHaveLength(2);
+  });
+
+  describe('sales area body', () => {
+    const CHANNEL = '01';
+    const salesAreaBody = (request) => writes(request).find((call) => call.path.endsWith('A_CustomerSalesArea')).body;
+    const withOverlays = (overlays) => ({ ...ENABLED_CONFIG, ...overlays });
+    const readOrga02 = () => customer({ companies: [COMPANY_1000], areas: [AREA_ORGA_02] });
+
+    it('never sends the company-level PaymentTerms name in the sales area body', async () => {
+      const { extender, request } = build({ read: readOrga02() });
+
+      await run(extender);
+
+      expect(salesAreaBody(request)).not.toHaveProperty('PaymentTerms');
+      expect(salesAreaBody(request).CustomerPaymentTerms).toBe('Z045');
+    });
+
+    it('lets the overlays override copied values, the channel overlay over the organization one', async () => {
+      const { extender, request } = build({ read: readOrga02() });
+
+      await run(extender, {
+        creationConfig: withOverlays({
+          bySalesOrganization: { ORGA: { CustomerSalesArea: { Currency: 'GBP', SupplyingPlant: 'P200' } } },
+          byDistributionChannel: { [CHANNEL]: { CustomerSalesArea: { Currency: 'EUR' } } },
+        }),
+      });
+
+      expect(salesAreaBody(request)).toMatchObject({ Currency: 'EUR', SupplyingPlant: 'P200', SalesGroup: '001' });
+    });
+
+    it('applies an overlay scalar that is not in the copy list', async () => {
+      const { extender, request } = build({ read: readOrga02() });
+
+      await run(extender, {
+        creationConfig: withOverlays({
+          bySalesOrganization: { ORGA: { CustomerSalesArea: { SalesOffice: 'S100' } } },
+        }),
+      });
+
+      expect(salesAreaBody(request).SalesOffice).toBe('S100');
+    });
+
+    it('ignores nested and empty overlay values', async () => {
+      const { extender, request } = build({ read: readOrga02() });
+
+      await run(extender, {
+        creationConfig: withOverlays({
+          bySalesOrganization: {
+            ORGA: { CustomerSalesArea: { to_SalesAreaTax: [{ CustomerTaxCategory: 'X' }], Currency: '' } },
+          },
+        }),
+      });
+
+      expect(salesAreaBody(request)).not.toHaveProperty('to_SalesAreaTax');
+      expect(salesAreaBody(request).Currency).toBe('USD');
+    });
+
+    it('never lets an overlay override the deal key fields', async () => {
+      const { extender, request } = build({ read: readOrga02() });
+
+      await run(extender, {
+        creationConfig: withOverlays({
+          bySalesOrganization: {
+            ORGA: {
+              CustomerSalesArea: {
+                Customer: 'OTHER', SalesOrganization: 'ORGX', DistributionChannel: '99', Division: '88',
+              },
+            },
+          },
+        }),
+      });
+
+      expect(salesAreaBody(request)).toMatchObject({
+        Customer: '100053', SalesOrganization: 'ORGA', DistributionChannel: '01', Division: '00',
+      });
+    });
+
+    it('does not apply overlays to the company extension', async () => {
+      const { extender, request } = build({ read: customer({ companies: [COMPANY_2000], areas: [AREA_MATCH] }) });
+
+      await run(extender, {
+        creationConfig: withOverlays({
+          bySalesOrganization: { ORGA: { CustomerCompany: { ReconciliationAccount: '9999999999' } } },
+        }),
+      });
+
+      expect(writes(request)[0].body.ReconciliationAccount).toBe('0013100000');
+    });
+
+    it('fails permanently without any write when a required field is still empty', async () => {
+      const { extender, request } = build({
+        read: customer({
+          companies: [COMPANY_2000],
+          areas: [{ ...AREA_ORGA_02, SupplyingPlant: '', SalesGroup: undefined }],
+        }),
+      });
+
+      const failure = run(extender);
+
+      await expect(failure).rejects.toThrow(PermanentWebhookError);
+      await expect(run(extender)).rejects.toThrow(/SupplyingPlant, SalesGroup.*100053.*ORGA\/01\/00/);
+      expect(writes(request)).toEqual([]);
+    });
+
+    it('fills a missing field from an overlay instead of failing', async () => {
+      const { extender, request } = build({
+        read: customer({ companies: [COMPANY_1000], areas: [{ ...AREA_ORGA_02, SupplyingPlant: '' }] }),
+      });
+
+      await run(extender, {
+        creationConfig: withOverlays({
+          bySalesOrganization: { ORGA: { CustomerSalesArea: { SupplyingPlant: 'P300' } } },
+        }),
+      });
+
+      expect(salesAreaBody(request).SupplyingPlant).toBe('P300');
+    });
+
+    it('only enforces the fields of a customized copy list', async () => {
+      const { extender, request } = build({
+        read: customer({ companies: [COMPANY_1000], areas: [{ ...AREA_ORGA_02, SupplyingPlant: '' }] }),
+      });
+
+      await run(extender, {
+        creationConfig: {
+          ...ENABLED_CONFIG,
+          extendExisting: { ...ENABLED_CONFIG.extendExisting, salesAreaFields: ['CustomerPricingProcedure'] },
+        },
+      });
+
+      expect(salesAreaBody(request)).toEqual({
+        Customer: '100053', SalesOrganization: 'ORGA', DistributionChannel: '01', Division: '00',
+        CustomerPricingProcedure: '1',
+      });
+    });
   });
 });

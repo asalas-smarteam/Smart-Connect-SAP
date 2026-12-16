@@ -1,9 +1,11 @@
 import { resolveS4CompanyCode } from '#domain/business-partners/s4-business-partner-company-code.service.js';
+import { resolveS4SalesAreaOverlayFields } from '#domain/business-partners/s4-business-partner-sales-area-overlay.service.js';
 import { PermanentWebhookError } from '#shared/errors/index.js';
 import { escapeODataString, toNonEmptyString } from '#shared/utils/string.utils.js';
 
-// Standard S/4 API_BUSINESS_PARTNER names. They have NOT been verified against a tenant's
-// $metadata yet, which is why the copied fields are configuration-driven.
+// Standard S/4 API_BUSINESS_PARTNER names. The A_Customer expand shape and the field names read
+// back from it were confirmed on a real response; the POST body names are still unconfirmed,
+// which is why the copied fields are configuration-driven.
 const CUSTOMER_PATH = '/API_BUSINESS_PARTNER/A_Customer';
 const CUSTOMER_COMPANY_PATH = '/API_BUSINESS_PARTNER/A_CustomerCompany';
 const CUSTOMER_SALES_AREA_PATH = '/API_BUSINESS_PARTNER/A_CustomerSalesArea';
@@ -105,12 +107,17 @@ export class S4BusinessPartnerExtender {
 
     const customer = await this.readCustomer(key);
 
+    // Validated before any write so a sales area that cannot be built leaves the customer untouched.
+    const salesAreaPlan = salesAreaComplete
+      ? this.planSalesArea({ key, salesArea, customer, settings, creationConfig })
+      : null;
+
     if (companyCode) {
       await this.extendCompany({ key, companyCode, customer, settings, result });
     }
 
-    if (salesAreaComplete) {
-      await this.extendSalesArea({ key, salesArea, customer, settings, result });
+    if (salesAreaPlan) {
+      await this.extendSalesArea({ key, plan: salesAreaPlan, result });
     }
 
     return result;
@@ -142,7 +149,8 @@ export class S4BusinessPartnerExtender {
     result.requests.push({ path: CUSTOMER_COMPANY_PATH, Customer: key, CompanyCode: companyCode });
   }
 
-  async extendSalesArea({ key, salesArea, customer, settings, result }) {
+  // Returns null when the sales area already exists, else { target, fields } ready to POST.
+  planSalesArea({ key, salesArea, customer, settings, creationConfig }) {
     const entries = readEntries(customer?.to_CustomerSalesArea);
     const target = {
       SalesOrganization: toNonEmptyString(salesArea.salesOrganization),
@@ -151,7 +159,7 @@ export class S4BusinessPartnerExtender {
     };
 
     if (entries.some((entry) => Object.keys(target).every((field) => sameText(entry?.[field], target[field])))) {
-      return;
+      return null;
     }
 
     if (entries.length === 0) {
@@ -162,10 +170,30 @@ export class S4BusinessPartnerExtender {
 
     const source = entries.find((entry) => sameText(entry?.SalesOrganization, target.SalesOrganization)) ?? entries[0];
 
+    // Copied from the source entry, then the creation config overlays win; the deal's own keys
+    // always come last.
+    const fields = {
+      ...copyFields(source, settings.salesAreaFields),
+      ...resolveS4SalesAreaOverlayFields(creationConfig, salesArea),
+    };
+    const missing = settings.salesAreaFields.filter((field) => !toNonEmptyString(fields[field]));
+
+    if (missing.length > 0) {
+      throw new PermanentWebhookError(
+        `Required sales area fields are empty in the customer's own data and in the creation config (${missing.join(', ')}): customer ${key} cannot be extended to sales area ${target.SalesOrganization}/${target.DistributionChannel}/${target.Division}`
+      );
+    }
+
+    return { target, fields };
+  }
+
+  async extendSalesArea({ key, plan, result }) {
+    const { target, fields } = plan;
+
     await this.transport.request({
       method: 'post',
       path: CUSTOMER_SALES_AREA_PATH,
-      body: { Customer: key, ...target, ...copyFields(source, settings.salesAreaFields) },
+      body: { ...fields, Customer: key, ...target },
     });
     result.extended.salesArea = true;
     result.requests.push({ path: CUSTOMER_SALES_AREA_PATH, Customer: key, ...target });

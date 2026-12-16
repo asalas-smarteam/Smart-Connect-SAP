@@ -473,7 +473,7 @@ describe('S4DocumentBusinessPartnerResolver', () => {
       extendExisting: {
         enabled: true,
         companyFields: ['ReconciliationAccount', 'PaymentTerms'],
-        salesAreaFields: ['PaymentTerms', 'CustomerPricingProcedure'],
+        salesAreaFields: ['Currency', 'SupplyingPlant', 'ShippingCondition', 'CustomerPaymentTerms', 'SalesGroup', 'CustomerAccountAssignmentGroup', 'CustomerPricingProcedure'],
       },
     };
 
@@ -560,7 +560,7 @@ describe('S4DocumentBusinessPartnerResolver', () => {
             to_CustomerCompany: [{ CompanyCode: '2000', ReconciliationAccount: '0013100000', PaymentTerms: 'Z060' }],
             to_CustomerSalesArea: [{
               SalesOrganization: 'MQGT', DistributionChannel: '01', Division: '00',
-              PaymentTerms: 'Z045', CustomerPricingProcedure: '1',
+              CustomerPaymentTerms: 'Z045', CustomerPricingProcedure: '1',
             }],
           };
         }
