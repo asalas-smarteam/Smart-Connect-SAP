@@ -26,6 +26,38 @@ function toStringList(value) {
     : [];
 }
 
+const EXTEND_EXISTING_COMPANY_FIELDS = ['ReconciliationAccount', 'PaymentTerms'];
+const EXTEND_EXISTING_SALES_AREA_FIELDS = ['PaymentTerms', 'CustomerPricingProcedure'];
+
+// Field names must be real strings: toStringList would coerce 5 or {} into "5" / "[object Object]".
+function toFieldNameList(value) {
+  return Array.isArray(value)
+    ? value.filter((entry) => typeof entry === 'string').map((entry) => toNonEmptyString(entry)).filter(Boolean)
+    : [];
+}
+
+function buildExtendExistingDefaults() {
+  return {
+    enabled: false,
+    companyFields: [...EXTEND_EXISTING_COMPANY_FIELDS],
+    salesAreaFields: [...EXTEND_EXISTING_SALES_AREA_FIELDS],
+  };
+}
+
+// Opt-in like uppercaseOrganizationName: only a literal boolean true enables it. An empty or
+// invalid field list falls back to the standard list instead of silently copying nothing.
+function normalizeExtendExisting(raw) {
+  const block = toPlainObject(raw);
+  const companyFields = toFieldNameList(block.companyFields);
+  const salesAreaFields = toFieldNameList(block.salesAreaFields);
+
+  return {
+    enabled: block.enabled === true,
+    companyFields: companyFields.length > 0 ? companyFields : [...EXTEND_EXISTING_COMPANY_FIELDS],
+    salesAreaFields: salesAreaFields.length > 0 ? salesAreaFields : [...EXTEND_EXISTING_SALES_AREA_FIELDS],
+  };
+}
+
 function normalizeCreationDefaults(rawDefaults) {
   return {
     BusinessPartner: toPlainObject(rawDefaults.BusinessPartner),
@@ -122,6 +154,7 @@ export function buildS4BusinessPartnerCreationDefaults() {
     byDistributionChannel: {},
     bySalesOrganization: {},
     uppercaseOrganizationName: false,
+    extendExisting: buildExtendExistingDefaults(),
   };
 }
 
@@ -173,6 +206,7 @@ export class S4SalesDocumentConfigRepository {
         bySalesOrganization: normalizeOverlays(raw.bySalesOrganization),
         // Only a literal boolean true opts in; "true", 1 and the like stay off.
         uppercaseOrganizationName: raw.uppercaseOrganizationName === true,
+        extendExisting: normalizeExtendExisting(raw.extendExisting),
       };
     } catch (error) {
       console.error('s4BusinessPartnerCreation config read error:', error);
