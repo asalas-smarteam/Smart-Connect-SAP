@@ -18,8 +18,8 @@ Shape: `freightCondition: { conditionType, dealField, currencyField? }`.
 
 ## Tasks
 - [x] T1 Config repository normalizes `freightCondition`
-- [ ] T2 Builder + use case wiring
-- [ ] T3 Docs
+- [x] T2 Builder + use case wiring
+- [x] T3 Docs
 
 ## Acceptance criteria
 - Valid config + positive numeric deal value + resolvable currency => header `to_PricingElement: [{ConditionType, ConditionRateValue, ConditionCurrency}]`.
@@ -31,4 +31,8 @@ Shape: `freightCondition: { conditionType, dealField, currencyField? }`.
 - Known failure on base: 3 tests in the sendMappedItemsToHubspot suite.
 
 ## Evidence
-(filled in as tasks complete)
+- T1: 0456166. RED 8 failed (config 2, builder 6 pending impl); GREEN after impl; infrastructure suite 1102 passed.
+- T2: 4bf6a89. RED/GREEN as above; builder suite 42 passed; use case wiring asserted in processQuotationFlows.
+- Full unit suites: domain 1354 passed, composition 35 passed, infrastructure 1102 passed, application 1174 passed + 3 known failures (sendMappedItemsToHubspot).
+- T3: spec doc docs/superpowers/specs/2026-12-16-s4-header-freight-condition.md (commit recorded in git log).
+- Design: raw deal read via the builder's new optional `deal` arg; collection is a plain array like items and to_Partner (expandS4ODataKeys/adapter handle OData wrapping).
