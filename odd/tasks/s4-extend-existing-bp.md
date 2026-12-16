@@ -25,7 +25,7 @@ Out: creation path, B1, application layer, any SAP or Mongo write from this work
 
 - [x] T1 Config: normalize `extendExisting` (enabled literal true, default field lists). Test first.
 - [x] T2 Domain helper `resolveS4CompanyCode` (channel > org > defaults). Test first.
-- [ ] T3 `S4BusinessPartnerExtender` (all scenarios and errors). Test first.
+- [x] T3 `S4BusinessPartnerExtender` (all scenarios and errors). Test first.
 - [ ] T4 Resolver wiring in both found branches + factory + spec doc.
 
 ## Route declaration
