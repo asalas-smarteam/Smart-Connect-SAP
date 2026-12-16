@@ -183,6 +183,35 @@ function buildItems({
   return items;
 }
 
+// Header-level pricing condition fed from a RAW deal property (mapped fields are keyed by SAP
+// name, so the configured HubSpot property name cannot be looked up there). Returns null, never
+// throws, when the block is not configured or the amount/currency cannot be resolved: a missing
+// freight must not block the quotation, and a guessed currency would price it wrongly.
+function buildFreightPricingElement({ freightCondition, deal, transactionCurrency }) {
+  const conditionType = toNonEmptyString(freightCondition?.conditionType);
+  const dealField = toNonEmptyString(freightCondition?.dealField);
+
+  if (!conditionType || !dealField) {
+    return null;
+  }
+
+  const rawAmount = deal?.[dealField];
+  const amount = toNonEmptyString(rawAmount) ? normalizeNumber(rawAmount, null) : null;
+
+  if (!Number.isFinite(amount) || amount <= 0) {
+    return null;
+  }
+
+  const currencyField = toNonEmptyString(freightCondition?.currencyField);
+  const currency = (currencyField && toNonEmptyString(deal?.[currencyField])) || transactionCurrency;
+
+  if (!currency) {
+    return null;
+  }
+
+  return { ConditionType: conditionType, ConditionRateValue: String(amount), ConditionCurrency: currency };
+}
+
 export function buildS4QuotationPayload({
   soldToParty,
   lineItems,
@@ -192,6 +221,7 @@ export function buildS4QuotationPayload({
   salesDocumentConfig,
   warehouseFields = [],
   salesPersonId = null,
+  deal = null,
   logger = null,
 }) {
   const resolvedSoldToParty = toNonEmptyString(soldToParty);
@@ -234,6 +264,16 @@ export function buildS4QuotationPayload({
   // en null deja el documento sin asignar igual, pero además ensucia el payload.
   if (partnerFunction && personnel) {
     payload.to_Partner = [{ PartnerFunction: partnerFunction, Personnel: personnel }];
+  }
+
+  const freightElement = buildFreightPricingElement({
+    freightCondition: salesDocumentConfig?.freightCondition,
+    deal,
+    transactionCurrency,
+  });
+
+  if (freightElement) {
+    payload.to_PricingElement = [freightElement];
   }
 
   return payload;
