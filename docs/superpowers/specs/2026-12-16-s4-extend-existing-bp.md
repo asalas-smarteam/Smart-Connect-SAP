@@ -4,7 +4,8 @@ Client rule: new customers are created only in the deal's company code (unchange
 business partner ALREADY EXISTS but lacks data for the deal's company code and/or sales area, the
 integration extends it BEFORE the quotation is created, copying from the partner's own existing
 data: reconciliation account, payment terms (company level) and payment terms + customer pricing
-procedure (sales-area level).
+procedure plus the mandatory sales-area fields (currency, supplying plant, shipping condition,
+sales group, account assignment group).
 
 ## Configuration
 
@@ -16,7 +17,10 @@ disabled: behavior is identical to before and no extra request is made.
   "extendExisting": {
     "enabled": true,
     "companyFields": ["ReconciliationAccount", "PaymentTerms"],
-    "salesAreaFields": ["PaymentTerms", "CustomerPricingProcedure"]
+    "salesAreaFields": [
+      "Currency", "SupplyingPlant", "ShippingCondition", "CustomerPaymentTerms",
+      "SalesGroup", "CustomerAccountAssignmentGroup", "CustomerPricingProcedure"
+    ]
   }
 }
 ```
@@ -53,20 +57,37 @@ was just created is never extended.
    No entry to copy from: permanent error.
 5. Sales area: when no `to_CustomerSalesArea` entry matches organization + channel + division, copy
    the configured `salesAreaFields` from an entry of the same sales organization (else the first
-   entry) and `POST /API_BUSINESS_PARTNER/A_CustomerSalesArea`. No entry to copy from: permanent
-   error.
+   entry), apply the creation-config overlays on top, and
+   `POST /API_BUSINESS_PARTNER/A_CustomerSalesArea`. No entry to copy from: permanent error.
+   - Overlay precedence: copied values < `bySalesOrganization[org].CustomerSalesArea` <
+     `byDistributionChannel[channel].CustomerSalesArea` (the creation builder's order). Only
+     non-empty string values apply (nested values such as `to_SalesAreaTax` are skipped), even
+     when the key is not in `salesAreaFields`. `Customer`, `SalesOrganization`,
+     `DistributionChannel` and `Division` are always the deal's.
+   - Every field of `salesAreaFields` must end up non-empty; otherwise a permanent error names
+     the missing fields, the customer and the sales area, and nothing is written (the sales area
+     is validated before the company POST too).
+   - The company extension is copy-only (no overlay): the reconciliation account and payment
+     terms are reused from the customer.
+   - Note the name difference: `A_CustomerCompany` uses `PaymentTerms`, `A_CustomerSalesArea` uses
+     `CustomerPaymentTerms`.
 6. Company is done before sales area. Idempotent: when both exist there are no writes. SAP write
    errors propagate unchanged; nothing is cached or retried.
 
 The result (`extended.company`, `extended.salesArea`) is added to the business-partner response
 payload of the audit trail.
 
-## Not verified yet
+## Verification status
 
-The entity names (`A_Customer`, `A_CustomerCompany`, `A_CustomerSalesArea`, `to_CustomerCompany`,
-`to_CustomerSalesArea`) and the field names (`ReconciliationAccount`, `PaymentTerms`,
-`CustomerPricingProcedure`) are the standard S/4 `API_BUSINESS_PARTNER` names. They are NOT yet
-verified against the tenant's `$metadata`. For that reason the copyable field lists are
-configuration-driven, so a wrong or missing field is fixed in configuration without a deploy. The
-first validation must be done against the NON-PRODUCTION system, with `enabled` turned on only
-there.
+Confirmed from a real non-production response: the `A_Customer` expand shape
+(`to_CustomerCompany`, `to_CustomerSalesArea`), the `A_CustomerCompany` read names
+(`ReconciliationAccount`, `PaymentTerms`), the `A_CustomerSalesArea` read names (`Currency`,
+`CustomerAccountAssignmentGroup`, `CustomerPaymentTerms`, `CustomerPricingProcedure`, `SalesGroup`,
+`SalesOffice`, `ShippingCondition`, `SupplyingPlant`, ...), and the mandatory sales-area fields SAP
+demands on creation (currency, supplying plant, shipping condition, payment terms, sales group,
+account assignment group; error `CVI_API/003` + `FSBP_GENERIC/008`). The first default list used
+`PaymentTerms` for the sales area, which does not exist there, so SAP rejected the POST.
+
+Still NOT confirmed: that the POST bodies of `A_CustomerCompany` / `A_CustomerSalesArea` accept
+exactly these names. The copyable field lists stay configuration-driven so a wrong name is fixed in
+configuration without a deploy. Validate against the NON-PRODUCTION system first.

@@ -18,7 +18,7 @@ Out: creation path, B1, application layer, any SAP or Mongo write from this work
 ## Constraints
 
 - Disabled by default; no extra requests when disabled.
-- Entity and field names are standard names not yet verified against the tenant `$metadata`.
+- Read names confirmed from a real response (see the spec); POST body names still unconfirmed.
 - No tenant or customer names in code, commits or docs.
 
 ## Tasks
@@ -27,6 +27,10 @@ Out: creation path, B1, application layer, any SAP or Mongo write from this work
 - [x] T2 Domain helper `resolveS4CompanyCode` (channel > org > defaults). Test first.
 - [x] T3 `S4BusinessPartnerExtender` (all scenarios and errors). Test first.
 - [x] T4 Resolver wiring in both found branches + factory + spec doc.
+- [x] T5 Fix (branch `fix/s4-extend-existing-bp-fields`): real SAP rejected the sales-area POST (mandatory
+  KNVV fields missing; `PaymentTerms` is not a sales-area field, it is `CustomerPaymentTerms`). New default
+  list, creation-config overlay precedence (`resolveS4SalesAreaOverlayFields`), pre-write required-field
+  check (`PermanentWebhookError`, no POST). Test first.
 
 ## Route declaration
 
@@ -38,3 +42,4 @@ Delegated direct: one writer, 2+ non-trivial files.
 - Final results recorded in the writer report (focused tests, architecture test, full suites).
 - Factory untouched: the resolver builds its default extender from the same (recorded) transport.
 - Commits: config+helper, extender, resolver wiring.
+- T5 RED observed (15 failing tests) before the fix; commit identity recorded below.
