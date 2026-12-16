@@ -1654,6 +1654,8 @@ describe('ProcessHubspotCreateQuotation con sapFlavor S4', () => {
     const result = await useCase.execute({ event: baseEvent, tenantModels });
 
     expect(createQuotation).toHaveBeenCalled();
+    // The raw deal reaches the builder so a header-level condition can read a deal property.
+    expect(buildQuotationPayloadMock.mock.calls[0][0].deal).toMatchObject(baseEvent.payload.deal);
     expect(result.docEntry).toBe(20000123);
     expect(result.docNum).toBe(20000123);
     expect(create).toHaveBeenCalledWith(expect.objectContaining({

@@ -356,6 +356,7 @@ export class ProcessHubspotCreateQuotation {
         salesDocumentConfig,
         warehouseFields: Array.isArray(warehouseFields) ? warehouseFields : [],
         salesPersonId,
+        deal,
         logger: this.logger,
       });
       auditTrail.payload_SAP.quotation = quotationPayload;

@@ -54,6 +54,43 @@ describe('S4SalesDocumentConfigRepository', () => {
     });
   });
 
+  describe('freightCondition', () => {
+    const read = (freightCondition) => repository.getSalesDocumentConfig({
+      tenantModels: buildTenantModels({
+        [S4_SALES_DOCUMENT_CONFIG_KEY]: { value: { quotationType: 'ZPQD', freightCondition } },
+      }),
+    });
+
+    it('keeps a valid block, trimmed, with optional currencyField', async () => {
+      const config = await read({ conditionType: ' FRGT ', dealField: ' freight_amount ', currencyField: ' deal_currency_code ' });
+      expect(config.freightCondition).toEqual({
+        conditionType: 'FRGT',
+        dealField: 'freight_amount',
+        currencyField: 'deal_currency_code',
+      });
+    });
+
+    it('omits currencyField when absent or blank', async () => {
+      const config = await read({ conditionType: 'FRGT', dealField: 'freight_amount', currencyField: '  ' });
+      expect(config.freightCondition).toEqual({ conditionType: 'FRGT', dealField: 'freight_amount' });
+    });
+
+    it.each([
+      [{ conditionType: 'FRGT' }],
+      [{ dealField: 'freight_amount' }],
+      [{ conditionType: ' ', dealField: 'freight_amount' }],
+      [{ conditionType: 'FRGT', dealField: null }],
+      ['FRGT'],
+      [[]],
+      [null],
+      [undefined],
+    ])('drops an invalid or absent block %j', async (value) => {
+      const config = await read(value);
+      expect(config.freightCondition).toBeUndefined();
+      expect(Object.hasOwn(config, 'freightCondition')).toBe(false);
+    });
+  });
+
   it('normaliza cadenas vacías y valores no string a null', async () => {
     const tenantModels = buildTenantModels({
       [S4_SALES_DOCUMENT_CONFIG_KEY]: {

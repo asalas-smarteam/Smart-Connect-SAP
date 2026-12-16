@@ -67,6 +67,30 @@ function normalizeOverlays(rawTable) {
   return overlays;
 }
 
+// Optional header-level pricing condition fed from a HubSpot deal property. Kept only when both
+// the condition type and the deal property are configured; anything else means "not configured"
+// and the key is not emitted at all, so the payload stays identical to the pre-feature one.
+function normalizeFreightCondition(rawFreightCondition) {
+  if (
+    !rawFreightCondition
+    || typeof rawFreightCondition !== 'object'
+    || Array.isArray(rawFreightCondition)
+  ) {
+    return undefined;
+  }
+
+  const conditionType = toNonEmptyString(rawFreightCondition.conditionType);
+  const dealField = toNonEmptyString(rawFreightCondition.dealField);
+
+  if (!conditionType || !dealField) {
+    return undefined;
+  }
+
+  const currencyField = toNonEmptyString(rawFreightCondition.currencyField);
+
+  return { conditionType, dealField, ...(currencyField ? { currencyField } : {}) };
+}
+
 export function buildS4SalesDocumentDefaults() {
   return {
     quotationType: null,
@@ -112,6 +136,8 @@ export class S4SalesDocumentConfigRepository {
         return buildS4SalesDocumentDefaults();
       }
 
+      const freightCondition = normalizeFreightCondition(raw.freightCondition);
+
       return {
         quotationType: toNonEmptyString(raw.quotationType),
         salesOrganization: toNonEmptyString(raw.salesOrganization),
@@ -119,6 +145,7 @@ export class S4SalesDocumentConfigRepository {
         division: toNonEmptyString(raw.division),
         salesPersonPartnerFunction: toNonEmptyString(raw.salesPersonPartnerFunction),
         priceConditionType: toNonEmptyString(raw.priceConditionType),
+        ...(freightCondition ? { freightCondition } : {}),
       };
     } catch (error) {
       console.error('s4SalesDocument config read error:', error);

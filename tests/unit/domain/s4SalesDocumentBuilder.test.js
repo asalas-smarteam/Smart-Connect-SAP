@@ -191,6 +191,99 @@ describe('buildS4QuotationPayload', () => {
     ]);
   });
 
+  describe('header freight condition', () => {
+    const FREIGHT = { conditionType: 'FRGT', dealField: 'freight_amount' };
+    const withFreight = (overrides = {}) => buildArgs({
+      salesDocumentConfig: { ...CONFIG, freightCondition: FREIGHT },
+      mappedDealFields: { TransactionCurrency: 'USD' },
+      deal: { freight_amount: '25.5' },
+      ...overrides,
+    });
+
+    it('emits a header to_PricingElement collection from the raw deal property', () => {
+      const payload = buildS4QuotationPayload(withFreight());
+      expect(payload.to_PricingElement).toEqual([
+        { ConditionType: 'FRGT', ConditionRateValue: '25.5', ConditionCurrency: 'USD' },
+      ]);
+    });
+
+    it('accepts a numeric amount', () => {
+      const payload = buildS4QuotationPayload(withFreight({ deal: { freight_amount: 10 } }));
+      expect(payload.to_PricingElement[0].ConditionRateValue).toBe('10');
+    });
+
+    it('uses currencyField from the deal when configured', () => {
+      const payload = buildS4QuotationPayload(withFreight({
+        salesDocumentConfig: { ...CONFIG, freightCondition: { ...FREIGHT, currencyField: 'deal_currency_code' } },
+        deal: { freight_amount: '5', deal_currency_code: 'EUR' },
+      }));
+      expect(payload.to_PricingElement[0].ConditionCurrency).toBe('EUR');
+    });
+
+    it('falls back to the transaction currency when currencyField is empty on the deal', () => {
+      const payload = buildS4QuotationPayload(withFreight({
+        salesDocumentConfig: { ...CONFIG, freightCondition: { ...FREIGHT, currencyField: 'deal_currency_code' } },
+        deal: { freight_amount: '5', deal_currency_code: '' },
+      }));
+      expect(payload.to_PricingElement[0].ConditionCurrency).toBe('USD');
+    });
+
+    it.each([[''], [null], [undefined], ['0'], [0], ['-3'], ['abc'], [' ']])(
+      'omits the condition for amount %j',
+      (amount) => {
+        const payload = buildS4QuotationPayload(withFreight({ deal: { freight_amount: amount } }));
+        expect(payload).not.toHaveProperty('to_PricingElement');
+      }
+    );
+
+    it('omits the condition when the deal is missing', () => {
+      const payload = buildS4QuotationPayload(withFreight({ deal: undefined }));
+      expect(payload).not.toHaveProperty('to_PricingElement');
+    });
+
+    it('omits the condition when no currency can be resolved', () => {
+      const payload = buildS4QuotationPayload(withFreight({ mappedDealFields: {} }));
+      expect(payload).not.toHaveProperty('to_PricingElement');
+    });
+
+    it('leaves item pricing elements unchanged', () => {
+      const payload = buildS4QuotationPayload(withFreight({
+        salesDocumentConfig: { ...CONFIG, priceConditionType: 'PR00', freightCondition: FREIGHT },
+        lineItems: [{ hs_sku: '1001', quantity: 1, price: '9' }],
+      }));
+      expect(payload.to_Item[0].to_PricingElement).toEqual([
+        { ConditionType: 'PR00', ConditionRateValue: '9', ConditionCurrency: 'USD' },
+      ]);
+      expect(payload.to_PricingElement).toHaveLength(1);
+    });
+
+    it('does not let a mapping override the header to_PricingElement', () => {
+      const payload = buildS4QuotationPayload(withFreight({
+        mappedDealFields: { TransactionCurrency: 'USD', to_PricingElement: 'x', 'to_PricingElement.ConditionType': 'EVIL' },
+        deal: { freight_amount: '0' },
+      }));
+      expect(payload).not.toHaveProperty('to_PricingElement');
+    });
+
+    it('ignores the mapping and keeps the freight condition when both exist', () => {
+      const payload = buildS4QuotationPayload(withFreight({
+        mappedDealFields: { TransactionCurrency: 'USD', 'to_PricingElement.ConditionType': 'EVIL' },
+      }));
+      expect(payload.to_PricingElement).toEqual([
+        { ConditionType: 'FRGT', ConditionRateValue: '25.5', ConditionCurrency: 'USD' },
+      ]);
+    });
+
+    it('is byte-identical to the payload without the block when the config is absent', () => {
+      const base = buildS4QuotationPayload(buildArgs({ mappedDealFields: { TransactionCurrency: 'USD' } }));
+      const withDeal = buildS4QuotationPayload(buildArgs({
+        mappedDealFields: { TransactionCurrency: 'USD' },
+        deal: { freight_amount: '25.5' },
+      }));
+      expect(JSON.stringify(withDeal)).toBe(JSON.stringify(base));
+    });
+  });
+
   describe('validaciones', () => {
     it('tira permanente sin line items', () => {
       expect(() => buildS4QuotationPayload(buildArgs({ lineItems: [] })))
