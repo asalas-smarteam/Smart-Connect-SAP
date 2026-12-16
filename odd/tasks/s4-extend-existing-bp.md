@@ -43,3 +43,4 @@ Delegated direct: one writer, 2+ non-trivial files.
 - Factory untouched: the resolver builds its default extender from the same (recorded) transport.
 - Commits: config+helper, extender, resolver wiring.
 - T5 RED observed (15 failing tests) before the fix; commit identity recorded below.
+- Commit: 6177743 (fix(s4): copy the mandatory sales area fields when extending an existing partner).
