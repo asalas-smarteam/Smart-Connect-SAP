@@ -2,6 +2,7 @@ import {
   TICKET_LIMITS,
   canResolve,
   canStaffSetStatus,
+  checkRequestedBy,
   checkRequiredText,
   hasNewsFor,
   isTicketCategory,
@@ -201,5 +202,37 @@ describe('operation views', () => {
       startedAt: '2026-10-10T06:00:00.000Z',
       finishedAt: null,
     });
+  });
+});
+
+// Contrato 15, P1 y P2.
+describe('checkRequestedBy', () => {
+  it.each([
+    [undefined, null],
+    [null, null],
+    ['', null],
+    ['   ', null],
+    ['  María López, por WhatsApp ', 'María López, por WhatsApp'],
+    ['x'.repeat(120), 'x'.repeat(120)],
+  ])('normalizes %j to %j', (value, text) => {
+    expect(checkRequestedBy(value)).toEqual({ text });
+  });
+
+  it.each([
+    ['x'.repeat(121), 'El campo "Solicitado por" supera los 120 caracteres.'],
+    [12, 'El campo "Solicitado por" debe ser texto.'],
+    [['a'], 'El campo "Solicitado por" debe ser texto.'],
+  ])('rejects %j', (value, message) => {
+    expect(checkRequestedBy(value)).toEqual({ message });
+  });
+});
+
+describe('hasNewsFor a ticket opened by Smarteam (contrato 15)', () => {
+  const at = new Date('2026-11-23T15:00:00Z');
+  const ticket = { lastPublicAuthorType: 'smarteam', lastActivityAt: at, clientLastSeenAt: null, staffLastSeenAt: at };
+
+  it('is news for the client and not for Smarteam', () => {
+    expect(hasNewsFor(ticket, 'cliente')).toBe(true);
+    expect(hasNewsFor(ticket, 'smarteam')).toBe(false);
   });
 });

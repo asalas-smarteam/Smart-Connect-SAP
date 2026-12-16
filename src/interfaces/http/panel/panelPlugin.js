@@ -249,6 +249,15 @@ export default async function panelPlugin(app, options = {}) {
     handler: staffTickets.summary,
   });
 
+  // Contrato 15: Smarteam abre un ticket a nombre de la empresa de la ruta. Sin :id, no choca
+  // con las rutas de /staff/tenants/:tenantKey/tickets/:id.
+  app.route({
+    method: 'POST',
+    url: '/staff/tenants/:tenantKey/tickets',
+    preHandler: [requireStaffAccount, requirePermission(P.STAFF_TICKETS)],
+    handler: staffTickets.create,
+  });
+
   app.route({
     method: 'GET',
     url: '/staff/tenants/:tenantKey/tickets/:id',

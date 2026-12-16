@@ -1,16 +1,10 @@
 import {
-  TICKET_CONTEXT_TYPES,
-  TICKET_LIMITS,
   TICKET_SIDES,
-  TICKET_STATUSES,
   isTicketCategory,
-  isTicketContextType,
   isTicketStatus,
   statusAfterClientMessage,
   statusAfterReopen,
-  ticketCode,
 } from '#domain/panel/tickets.js';
-import { toEventView, toSyncView } from '#domain/panel/operationViews.js';
 import { fail, panelReasons, validationError } from './panelReasons.js';
 import { parsePagination } from './pagination.js';
 import { toClientDetail, toClientListItem } from './ticketView.js';
@@ -21,10 +15,11 @@ import {
   laterDate,
   messageEntry,
   openTicketAttachment,
-  removeImages,
   requireText,
+  saveNewTicket,
   storeImages,
   systemClock,
+  validateNewTicket,
 } from './ticketCommon.js';
 
 const SIDE = TICKET_SIDES.CLIENTE;
@@ -74,85 +69,38 @@ export class ClientTickets {
     return { ok: true, data: { items: items.map(toClientListItem), page, pageSize, total } };
   }
 
-  async readContext(tenantKey, contextType, contextId) {
-    if (contextType === TICKET_CONTEXT_TYPES.WEBHOOK_EVENT) {
-      const snapshot = toEventView(await this.contextReader.readEvent(tenantKey, contextId));
-      return snapshot ? { type: contextType, refId: snapshot.id, snapshot } : null;
-    }
-    const found = await this.contextReader.readSync(tenantKey, contextId);
-    const snapshot = found ? toSyncView(found.sync, found.task) : null;
-    return snapshot ? { type: contextType, refId: snapshot.id, snapshot } : null;
-  }
-
   async create({ user, fields = {}, images = [] }) {
     if (!user?.tenantKey) {
       return fail(panelReasons.NOT_FOUND);
     }
     const tenantKey = user.tenantKey;
 
-    const title = requireText(fields.title, { label: 'El título', max: TICKET_LIMITS.TITLE_MAX });
-    if (!title.ok) {
-      return title;
-    }
-    const description = requireText(fields.description, { label: 'La descripción' });
-    if (!description.ok) {
-      return description;
-    }
-    if (!isTicketCategory(fields.category)) {
-      return validationError('Elige una categoría.');
-    }
-
-    let context = null;
-    const { contextType, contextId } = fields;
-    if (contextType || contextId) {
-      if (!isTicketContextType(contextType) || typeof contextId !== 'string' || !contextId) {
-        return validationError('Contexto inválido.');
-      }
-      // Solo registros del tenant de la sesión; si no está ahí, 404 (no se confirma que exista).
-      context = await this.readContext(tenantKey, contextType, contextId);
-      if (!context) {
-        return fail(panelReasons.NOT_FOUND);
-      }
-    }
-
-    const checkedImages = checkImages(images);
-    if (!checkedImages.ok) {
-      return checkedImages;
+    // El contexto se busca solo en el tenant de la sesión.
+    const valid = await validateNewTicket({ contextReader: this.contextReader, tenantKey, fields, images });
+    if (!valid.ok) {
+      return valid;
     }
 
     const at = this.now();
-    const id = this.ticketRepository.newId();
-    const attachments = await storeImages(this.attachmentStore, tenantKey, id, checkedImages.images);
-
-    let ticket;
-    try {
-      ticket = await this.ticketRepository.create(tenantKey, {
-        id,
-        title: title.text,
-        description: description.text,
-        category: fields.category,
-        status: TICKET_STATUSES.ABIERTO,
-        context,
-        createdBy: { userId: String(user.id), name: user.name ?? null, role: user.role ?? null },
-        attachments,
-        messages: [],
-        internalResolution: null,
-        statusHistory: [historyEntry({ from: null, to: TICKET_STATUSES.ABIERTO, side: SIDE, user, at })],
-        openedAt: at,
-        firstResponseAt: null,
-        resolvedAt: null,
-        reopenCount: 0,
-        lastActivityAt: at,
-        lastPublicAuthorType: SIDE,
+    const ticket = await saveNewTicket({
+      ticketRepository: this.ticketRepository,
+      attachmentStore: this.attachmentStore,
+      tenantKey,
+      tenantDbPrefix: this.tenantDbPrefix,
+      valid,
+      side: SIDE,
+      user,
+      at,
+      opening: {
+        createdBy: {
+          userId: String(user.id),
+          name: user.name ?? null,
+          role: user.role ?? null,
+          accountType: TICKET_SIDES.CLIENTE,
+        },
         clientLastSeenAt: at,
-        staffLastSeenAt: null,
-      }, {
-        codeFor: (number) => ticketCode(tenantKey, number, this.tenantDbPrefix),
-      });
-    } catch (error) {
-      await removeImages(this.attachmentStore, tenantKey, attachments);
-      throw error;
-    }
+      },
+    });
 
     return { ok: true, statusCode: 201, data: toClientDetail(ticket) };
   }

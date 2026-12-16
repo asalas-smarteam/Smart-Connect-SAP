@@ -23,6 +23,7 @@ let getPanelTenantModels;
 let MongooseTicketRepository;
 let buildPanelTicketUseCases;
 let createWebhookEventModel;
+let PanelAuditLog;
 let useCases;
 
 async function databaseNames() {
@@ -48,6 +49,7 @@ beforeAll(async () => {
   ({ default: MongooseTicketRepository } = await import('../../src/infrastructure/database/repositories/MongooseTicketRepository.js'));
   ({ buildPanelTicketUseCases } = await import('../../src/composition/panel.composition.js'));
   ({ createWebhookEventModel } = await import('../../src/infrastructure/database/models/tenant/WebhookEvent.js'));
+  ({ default: PanelAuditLog } = await import('../../src/infrastructure/database/models/global/PanelAuditLog.js'));
 
   await connect();
   await SaaSClient.create([
@@ -73,6 +75,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await SaaSClient?.deleteMany({});
+  await PanelAuditLog?.deleteMany({});
   await disconnectTenantConnections?.();
   await disconnect?.();
   await mongoServer?.stop();
@@ -153,6 +156,91 @@ describe('tickets against MongoDB', () => {
 
     expect(results.filter((result) => result.ok)).toHaveLength(1);
     expect(results.filter((result) => result.reason === 'INVALID_TRANSITION')).toHaveLength(1);
+  });
+
+  // Contrato 15: Smarteam abre un ticket a nombre de la empresa de la ruta.
+  it('creates a ticket by Smarteam with the counter shared with the client tickets', async () => {
+    const before = (await newTicket()).data;
+    const created = await useCases.staffTickets.create({
+      user: { ...dev, id: 'u-dev', email: 'dev@smarteam.test' },
+      tenantKey: ACME,
+      fields: { title: 'Por WhatsApp', description: 'Detalle', category: 'documentos', requestedBy: ' María López, por WhatsApp ' },
+      images: [{ filename: 'a.png', data: PNG }],
+      ip: '203.0.113.9',
+    });
+    const after = (await newTicket()).data;
+
+    expect(created.ok).toBe(true);
+    expect(created.statusCode).toBe(201);
+    const numberOf = (code) => Number(code.split('-')[1]);
+    expect(created.data.code).toBe(`ACME-${String(numberOf(before.code) + 1).padStart(4, '0')}`);
+    expect(numberOf(after.code)).toBe(numberOf(created.data.code) + 1);
+    expect(created.data.firstResponseAt).toBe(created.data.openedAt);
+
+    const { Ticket } = await getPanelTenantModels(ACME);
+    const saved = await Ticket.findById(created.data.id).lean();
+    expect(saved.createdBy).toEqual({ userId: 'u-dev', name: 'Dev Smarteam', role: null, accountType: 'smarteam' });
+    expect(saved.requestedBy).toBe('María López, por WhatsApp');
+    expect(saved.firstResponseAt).toEqual(saved.openedAt);
+    expect(saved.staffLastSeenAt).toEqual(saved.openedAt);
+    expect(saved.clientLastSeenAt).toBeNull();
+    expect(saved.lastPublicAuthorType).toBe('smarteam');
+    expect(saved.statusHistory[0]).toEqual(expect.objectContaining({ from: null, to: 'abierto', byType: 'smarteam' }));
+    const clientSaved = await Ticket.findById(after.id).lean();
+    expect(clientSaved.createdBy.accountType).toBe('cliente');
+
+    const clientView = await useCases.clientTickets.list({ user: ana, query: { pageSize: '100' } });
+    expect(clientView.data.items.find((item) => item.id === created.data.id)).toEqual(expect.objectContaining({
+      hasNews: true,
+      createdBy: { name: 'Dev Smarteam', role: null, accountType: 'smarteam' },
+      requestedBy: 'María López, por WhatsApp',
+    }));
+
+    const audit = await PanelAuditLog.find({ action: 'ticket.created_by_staff' }).lean();
+    expect(audit).toHaveLength(1);
+    expect(audit[0].details).toEqual({ tenantKey: ACME, ticketId: created.data.id, code: created.data.code, hasRequestedBy: true });
+    expect(JSON.stringify(audit)).not.toContain('María');
+  });
+
+  it('reads a ticket saved before contract 15 as cliente and keeps Smarteam tickets out of the first response median', async () => {
+    const { Ticket } = await getPanelTenantModels(GLOBEX);
+    const at = new Date('2026-10-01T14:00:00Z');
+    const legacy = await Ticket.collection.insertOne({
+      number: 9000,
+      code: 'GLOBEX-9000',
+      title: 'Viejo',
+      description: 'd',
+      category: 'documentos',
+      status: 'abierto',
+      createdBy: { userId: 'u-old', name: 'Viejo', role: 'admin' },
+      openedAt: at,
+      lastActivityAt: at,
+    });
+    const repository = new MongooseTicketRepository();
+
+    const read = await repository.findById(GLOBEX, String(legacy.insertedId));
+    const { items } = await repository.list(GLOBEX, { limit: 100 });
+    const metrics = await repository.listForMetrics(GLOBEX, {
+      window: { previousFrom: new Date('2026-09-01T00:00:00Z'), from: new Date('2026-09-15T00:00:00Z'), to: new Date('2026-12-31T00:00:00Z') },
+    });
+
+    expect(read.createdBy.accountType).toBe('cliente');
+    expect(read.requestedBy).toBeNull();
+    expect(items.find((item) => item.id === String(legacy.insertedId)).createdBy.accountType).toBe('cliente');
+    expect(metrics.find((ticket) => ticket.id === String(legacy.insertedId)).createdBy).toEqual({ accountType: 'cliente' });
+
+    const staffCreated = await useCases.staffTickets.create({
+      user: { ...dev, id: 'u-dev' },
+      tenantKey: GLOBEX,
+      fields: { title: 'x', description: 'd', category: 'documentos' },
+    });
+    const listed = await repository.list(GLOBEX, { limit: 100 });
+    const metricsAfter = await repository.listForMetrics(GLOBEX, {
+      window: { previousFrom: new Date('2026-01-01T00:00:00Z'), from: new Date('2026-01-15T00:00:00Z'), to: new Date('2027-12-31T00:00:00Z') },
+    });
+    expect(listed.items.find((item) => item.id === staffCreated.data.id).requestedBy).toBeNull();
+    expect(metricsAfter.find((ticket) => ticket.id === staffCreated.data.id).createdBy).toEqual({ accountType: 'smarteam' });
+    await Ticket.collection.deleteOne({ _id: legacy.insertedId });
   });
 
   it('returns the inbox of the healthy tenants plus a warning for the broken one', async () => {

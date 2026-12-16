@@ -45,7 +45,13 @@ function baseItem(ticket, side) {
     title: ticket.title,
     category: ticket.category,
     status: ticket.status,
-    createdBy: { name: ticket.createdBy?.name ?? null, role: ticket.createdBy?.role ?? null },
+    // accountType y requestedBy (contrato 15, P3): los tickets viejos salen como 'cliente' y null.
+    createdBy: {
+      name: ticket.createdBy?.name ?? null,
+      role: ticket.createdBy?.role ?? null,
+      accountType: ticket.createdBy?.accountType ?? TICKET_SIDES.CLIENTE,
+    },
+    requestedBy: ticket.requestedBy ?? null,
     openedAt: toIso(ticket.openedAt),
     lastActivityAt: toIso(ticket.lastActivityAt),
     resolvedAt: toIso(ticket.resolvedAt),

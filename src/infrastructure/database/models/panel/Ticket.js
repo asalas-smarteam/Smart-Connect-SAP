@@ -89,7 +89,12 @@ export const ticketSchema = new Schema(
       userId: { type: String, default: null },
       name: { type: String, default: null },
       role: { type: String, default: null },
+      // Quién lo abrió (contrato 15). Sin default: los tickets viejos no lo tienen y se leen
+      // como 'cliente'.
+      accountType: { type: String, enum: ['cliente', 'smarteam'] },
     },
+    // Ticket abierto por Smarteam: quién lo pidió y por dónde (contrato 15, P1). Texto o null.
+    requestedBy: { type: String, default: null },
     attachments: { type: [attachmentSchema], default: [] },
     messages: { type: [messageSchema], default: [] },
     internalResolution: {

@@ -171,16 +171,26 @@ export function buildPanelTicketUseCases({
   contextReader = new TenantTicketContextReader(),
   tenantDbPrefix = mongoConfig.tenantDbPrefix,
   inboxTenantTimeoutMs,
+  // Contrato 15: auditoría de los tickets que Smarteam abre a nombre de una empresa.
+  auditLog = new MongoosePanelAuditLog(),
   logger = defaultLogger,
 } = {}) {
   assertPort(tenantDirectory, TenantDirectoryPort);
   assertPort(ticketRepository, TicketRepositoryPort);
   assertPort(attachmentStore, TicketAttachmentStorePort);
   assertPort(contextReader, TicketContextReaderPort);
+  assertPort(auditLog, PanelAuditLogPort);
 
   return {
     clientTickets: new ClientTickets({ ticketRepository, attachmentStore, contextReader, tenantDbPrefix }),
-    staffTickets: new StaffTickets({ ticketRepository, attachmentStore, tenantDirectory }),
+    staffTickets: new StaffTickets({
+      ticketRepository,
+      attachmentStore,
+      tenantDirectory,
+      contextReader,
+      tenantDbPrefix,
+      auditLog,
+    }),
     staffInbox: new StaffInbox({
       ticketRepository,
       tenantDirectory,
@@ -368,6 +378,7 @@ export function buildPanelUseCases({
       contextReader,
       tenantDbPrefix,
       inboxTenantTimeoutMs,
+      auditLog,
       logger,
     }),
     ...buildPanelWorkLogUseCases({

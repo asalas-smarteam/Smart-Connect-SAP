@@ -14,6 +14,8 @@ export const AUDIT_ACTIONS = Object.freeze({
   API_TOKEN_CREATED: 'api_token.created',
   API_TOKEN_REVOKED: 'api_token.revoked',
   TICKET_WORK_LOGGED: 'ticket.work_logged',
+  // Ticket abierto por Smarteam a nombre de una empresa (contrato 15, P5).
+  TICKET_CREATED_BY_STAFF: 'ticket.created_by_staff',
 });
 
 export const AUDIT_SOURCES = Object.freeze({
@@ -54,4 +56,6 @@ export const AUDIT_DETAIL_KEYS = Object.freeze({
     'via',
     'tokenPrefix',
   ]),
+  // Ni el título, ni la descripción, ni el texto de requestedBy.
+  [AUDIT_ACTIONS.TICKET_CREATED_BY_STAFF]: Object.freeze(['tenantKey', 'ticketId', 'code', 'hasRequestedBy']),
 });

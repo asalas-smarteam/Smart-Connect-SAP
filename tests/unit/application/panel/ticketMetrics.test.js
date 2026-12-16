@@ -54,6 +54,25 @@ describe('TicketMetrics', () => {
     expect(result.data.warnings).toEqual([{ tenantKey: INITECH, error: 'No se pudo consultar la base del tenant' }]);
   });
 
+  it('keeps tickets opened by Smarteam out of the first response median only (contrato 15)', async () => {
+    const { metrics, ticketRepository } = build();
+    const before = (await metrics.forStaff({ query })).data;
+    ticketRepository.tickets(ACME).push(ticket({
+      createdBy: { userId: 'u-dev', name: 'Dev', role: null, accountType: 'smarteam' },
+      openedAt: new Date('2026-10-02T14:00:00Z'),
+      firstResponseAt: new Date('2026-10-02T14:00:00Z'),
+      resolvedAt: new Date('2026-10-02T16:00:00Z'),
+    }));
+
+    const after = (await metrics.forStaff({ query })).data;
+    const acme = (body) => body.byTenant.find((row) => row.tenantKey === ACME);
+
+    expect(after.totals.medianFirstResponseSeconds).toBe(before.totals.medianFirstResponseSeconds);
+    expect(acme(after).medianFirstResponseSeconds).toBe(acme(before).medianFirstResponseSeconds);
+    expect(after.totals.resolved).toBe(before.totals.resolved + 1);
+    expect(acme(after).resolved).toBe(acme(before).resolved + 1);
+  });
+
   it('filters by tenant and category', async () => {
     const { metrics } = build();
 

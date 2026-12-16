@@ -1,5 +1,5 @@
 import { addDays, localDate, median, mondayOf, toMs } from './period.js';
-import { TICKET_STATUSES } from './tickets.js';
+import { TICKET_SIDES, TICKET_STATUSES } from './tickets.js';
 import { BUSINESS_DAY_SECONDS, businessSeconds } from './businessTime.js';
 
 // Métricas de soporte (contrato 05, F8 y F9), a partir de los tickets (sin mensajes ni nota
@@ -18,6 +18,9 @@ const BUCKETS = Object.freeze([
 const resolutionSeconds = (ticket) => businessSeconds(toMs(ticket.openedAt), toMs(ticket.resolvedAt));
 const firstResponseSeconds = (ticket) => businessSeconds(toMs(ticket.openedAt), toMs(ticket.firstResponseAt));
 const isOpen = (ticket) => ticket.status !== TICKET_STATUSES.RESUELTO;
+// Abierto por Smarteam a nombre del cliente (contrato 15, P4): nace con la primera respuesta en
+// 0 s y bajaría la mediana artificialmente. Solo se excluye de esa mediana.
+const openedBySmarteam = (ticket) => ticket.createdBy?.accountType === TICKET_SIDES.SMARTEAM;
 
 // F9: resueltos HOY cuya última resolución cae en [from, to).
 function resolvedBetween(tickets, from, to) {
@@ -32,7 +35,7 @@ export function metricsRow(tickets, { from, to }) {
   const resolved = resolvedBetween(tickets, from, to);
   const responded = tickets.filter((ticket) => {
     const opened = toMs(ticket.openedAt);
-    return ticket.firstResponseAt && opened >= from && opened < to;
+    return ticket.firstResponseAt && !openedBySmarteam(ticket) && opened >= from && opened < to;
   });
   return {
     resolved: resolved.length,

@@ -13,6 +13,7 @@ const LIST_PROJECTION = Object.freeze({
   status: 1,
   'context.type': 1,
   createdBy: 1,
+  requestedBy: 1,
   openedAt: 1,
   firstResponseAt: 1,
   resolvedAt: 1,
@@ -45,6 +46,11 @@ function toAttachment(attachment) {
   };
 }
 
+// Los tickets guardados antes del contrato 15 no traen accountType: los abrió el cliente.
+function accountTypeOf(document) {
+  return document.createdBy?.accountType ?? 'cliente';
+}
+
 // Documento lean → ticket plano con ids en texto (sin _id ni __v).
 function toTicket(document) {
   if (!document) {
@@ -70,7 +76,9 @@ function toTicket(document) {
       userId: document.createdBy?.userId ?? null,
       name: document.createdBy?.name ?? null,
       role: document.createdBy?.role ?? null,
+      accountType: accountTypeOf(document),
     },
+    requestedBy: document.requestedBy ?? null,
     attachments: (document.attachments ?? []).map(toAttachment),
     messages: (document.messages ?? []).map((message) => ({
       id: idOf(message._id),
@@ -321,10 +329,20 @@ export class MongooseTicketRepository {
       filter.category = String(category);
     }
     const documents = await Ticket.find(filter)
-      .select({ status: 1, category: 1, openedAt: 1, firstResponseAt: 1, resolvedAt: 1, reopenCount: 1 })
+      .select({
+        status: 1,
+        category: 1,
+        openedAt: 1,
+        firstResponseAt: 1,
+        resolvedAt: 1,
+        reopenCount: 1,
+        'createdBy.accountType': 1,
+      })
       .lean();
     return documents.map((document) => ({
       id: idOf(document._id),
+      // Para excluir de la mediana de primera respuesta los tickets abiertos por Smarteam (P4).
+      createdBy: { accountType: accountTypeOf(document) },
       status: document.status,
       category: document.category,
       openedAt: document.openedAt,

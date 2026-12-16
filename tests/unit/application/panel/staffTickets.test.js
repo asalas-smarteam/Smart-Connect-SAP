@@ -1,10 +1,18 @@
 import ClientTickets from '../../../../src/application/use-cases/panel/ClientTickets.js';
 import StaffTickets from '../../../../src/application/use-cases/panel/StaffTickets.js';
-import { FakeTenantDirectory, TENANTS } from './panelFakes.js';
+import StaffInbox from '../../../../src/application/use-cases/panel/StaffInbox.js';
+import {
+  toClientDetail,
+  toClientListItem,
+  toStaffDetail,
+  toStaffListItem,
+} from '../../../../src/application/use-cases/panel/ticketView.js';
+import { FakeTenantDirectory, RecordingAuditLog, TENANTS } from './panelFakes.js';
 import {
   FakeAttachmentStore,
   FakeContextReader,
   InMemoryTicketRepository,
+  SVG,
   image,
   steppingClock,
 } from './ticketFakes.js';
@@ -360,5 +368,309 @@ describe('workLog in the ticket views (contrato 12, M6)', () => {
         expect(serialized).not.toContain(needle);
       });
     }
+  });
+});
+
+// ---------- Contrato 15: tickets creados por Smarteam a nombre del cliente ----------
+
+const INITECH = 'sap_integration_initech';
+const EVENT_ID = '6711a0b1c2d3e4f501234567';
+const staffDev = { id: 'u-dev', name: 'Dev Smarteam', email: 'dev@smarteam.test', accountType: 'smarteam', tenantKey: null };
+const newFields = { title: 'No le llegan las cotizaciones', description: 'Lo pidió por WhatsApp', category: 'documentos' };
+
+function buildCreate() {
+  const ticketRepository = new InMemoryTicketRepository();
+  const attachmentStore = new FakeAttachmentStore();
+  const auditLog = new RecordingAuditLog();
+  const contextReader = new FakeContextReader({
+    events: { [ACME]: { [EVENT_ID]: { _id: EVENT_ID, eventType: 'createQuotation', status: 'errored', lastError: 'boom' } } },
+  });
+  const now = steppingClock();
+  const tenantDirectory = new FakeTenantDirectory(TENANTS);
+  const client = new ClientTickets({ ticketRepository, attachmentStore, contextReader, tenantDbPrefix: 'sap_integration', now });
+  const staff = new StaffTickets({
+    ticketRepository,
+    attachmentStore,
+    tenantDirectory,
+    contextReader,
+    tenantDbPrefix: 'sap_integration',
+    auditLog,
+    now,
+  });
+  const inbox = new StaffInbox({ ticketRepository, tenantDirectory });
+  return { client, staff, inbox, ticketRepository, attachmentStore, auditLog };
+}
+
+describe('StaffTickets.create (contrato 15)', () => {
+  it('creates the ticket in the tenant of the route with the tenant counter and code', async () => {
+    const ctx = buildCreate();
+    await ctx.client.create({ user: ana, fields: newFields });
+
+    const result = await ctx.staff.create({
+      user: staffDev,
+      tenantKey: ACME,
+      fields: { ...newFields, requestedBy: '  María López, por WhatsApp  ' },
+      images: [image()],
+    });
+
+    expect(result.ok).toBe(true);
+    expect(result.statusCode).toBe(201);
+    const ticket = result.data;
+    expect(ticket).toEqual(expect.objectContaining({
+      code: 'ACME-0002',
+      status: 'abierto',
+      tenantKey: ACME,
+      companyName: 'Acme Industrial',
+      createdBy: { name: 'Dev Smarteam', role: null, accountType: 'smarteam' },
+      requestedBy: 'María López, por WhatsApp',
+      firstResponseAt: ticket.openedAt,
+      hasNews: false,
+      internalResolution: null,
+      workLog: { entries: [], totalHours: 0 },
+      messages: [],
+    }));
+    expect(ticket.statusHistory).toEqual([
+      { from: null, to: 'abierto', byType: 'smarteam', byName: 'Dev Smarteam', at: ticket.openedAt },
+    ]);
+    expect(ticket.attachments).toHaveLength(1);
+    expect(ctx.attachmentStore.files.get(ticket.attachments[0].fileId)).toEqual(expect.objectContaining({ tenantKey: ACME, ticketId: ticket.id }));
+
+    const saved = ctx.ticketRepository.tickets(ACME)[1];
+    expect(saved).toEqual(expect.objectContaining({
+      createdBy: { userId: 'u-dev', name: 'Dev Smarteam', role: null, accountType: 'smarteam' },
+      requestedBy: 'María López, por WhatsApp',
+      lastPublicAuthorType: 'smarteam',
+      clientLastSeenAt: null,
+    }));
+    expect(saved.firstResponseAt).toEqual(saved.openedAt);
+    expect(saved.staffLastSeenAt).toEqual(saved.openedAt);
+    expect(saved.lastActivityAt).toEqual(saved.openedAt);
+  });
+
+  it('shows news to the client and not to Smarteam', async () => {
+    const ctx = buildCreate();
+    const { data } = await ctx.staff.create({ user: staffDev, tenantKey: ACME, fields: newFields });
+
+    const clientList = await ctx.client.list({ user: ana, query: {} });
+    const inbox = await ctx.inbox.list({ query: {} });
+
+    expect(clientList.data.items[0]).toEqual(expect.objectContaining({ id: data.id, hasNews: true }));
+    expect(inbox.data.items[0]).toEqual(expect.objectContaining({ id: data.id, hasNews: false }));
+  });
+
+  it('accepts a suspended company and numbers it apart', async () => {
+    const ctx = buildCreate();
+
+    const result = await ctx.staff.create({ user: staffDev, tenantKey: INITECH, fields: newFields });
+
+    expect(result.ok).toBe(true);
+    expect(result.data.code).toBe('INITECH-0001');
+    expect(ctx.ticketRepository.tickets(ACME)).toHaveLength(0);
+  });
+
+  it.each([
+    ['an unknown tenant', 'sap_integration_fantasma'],
+    ['a non-string tenant', { $ne: null }],
+    ['an empty tenant', ''],
+  ])('answers not_found for %s without touching any tenant database', async (_label, tenantKey) => {
+    const ctx = buildCreate();
+
+    expect(await ctx.staff.create({ user: staffDev, tenantKey, fields: newFields })).toEqual({ ok: false, reason: 'NOT_FOUND' });
+    expect(ctx.ticketRepository.touchedTenants).toEqual([]);
+    expect(ctx.auditLog.entries).toEqual([]);
+  });
+
+  it('links a context of the route tenant and answers not_found for another company', async () => {
+    const ctx = buildCreate();
+
+    const linked = await ctx.staff.create({
+      user: staffDev,
+      tenantKey: ACME,
+      fields: { ...newFields, contextType: 'webhookEvent', contextId: EVENT_ID },
+    });
+    const crossed = await ctx.staff.create({
+      user: staffDev,
+      tenantKey: INITECH,
+      fields: { ...newFields, contextType: 'webhookEvent', contextId: EVENT_ID },
+    });
+
+    expect(linked.data.context).toEqual(expect.objectContaining({ type: 'webhookEvent', refId: EVENT_ID }));
+    expect(crossed).toEqual({ ok: false, reason: 'NOT_FOUND' });
+    expect(ctx.ticketRepository.tickets(INITECH)).toHaveLength(0);
+  });
+
+  it.each([
+    [undefined, null],
+    ['', null],
+    ['    ', null],
+    ['  Juan, por correo ', 'Juan, por correo'],
+    ['x'.repeat(120), 'x'.repeat(120)],
+  ])('normalizes requestedBy %j to %j', async (requestedBy, expected) => {
+    const ctx = buildCreate();
+
+    const result = await ctx.staff.create({ user: staffDev, tenantKey: ACME, fields: { ...newFields, requestedBy } });
+
+    expect(result.data.requestedBy).toBe(expected);
+    expect(ctx.ticketRepository.tickets(ACME)[0].requestedBy).toBe(expected);
+  });
+
+  it.each([
+    ['x'.repeat(121), 'El campo "Solicitado por" supera los 120 caracteres.'],
+    [42, 'El campo "Solicitado por" debe ser texto.'],
+    [{ $gt: '' }, 'El campo "Solicitado por" debe ser texto.'],
+  ])('rejects requestedBy %j with validation_error', async (requestedBy, message) => {
+    const ctx = buildCreate();
+
+    const result = await ctx.staff.create({ user: staffDev, tenantKey: ACME, fields: { ...newFields, requestedBy } });
+
+    expect(result).toEqual({ ok: false, reason: 'VALIDATION_ERROR', message });
+    expect(ctx.ticketRepository.tickets(ACME)).toHaveLength(0);
+  });
+
+  it.each([
+    [{ title: '' }, 'El título es obligatorio.'],
+    [{ description: '   ' }, 'La descripción es obligatorio.'],
+    [{ category: 'ventas' }, 'Elige una categoría.'],
+    [{ contextType: 'logs', contextId: EVENT_ID }, 'Contexto inválido.'],
+  ])('rejects %j with the same errors as the client', async (patch, message) => {
+    const ctx = buildCreate();
+
+    const result = await ctx.staff.create({ user: staffDev, tenantKey: ACME, fields: { ...newFields, ...patch } });
+
+    expect(result).toEqual({ ok: false, reason: 'VALIDATION_ERROR', message });
+  });
+
+  it('rejects invalid images and stores nothing', async () => {
+    const ctx = buildCreate();
+
+    const result = await ctx.staff.create({ user: staffDev, tenantKey: ACME, fields: newFields, images: [image(SVG, 'x.png')] });
+
+    expect(result.reason).toBe('INVALID_IMAGE');
+    expect(ctx.attachmentStore.puts).toBe(0);
+    expect(ctx.ticketRepository.tickets(ACME)).toHaveLength(0);
+  });
+
+  it('removes uploaded images when saving the ticket fails', async () => {
+    const ctx = buildCreate();
+    ctx.ticketRepository.failNextCreate = true;
+
+    await expect(ctx.staff.create({ user: staffDev, tenantKey: ACME, fields: newFields, images: [image()] })).rejects.toThrow('insert failed');
+    expect(ctx.attachmentStore.removed).toHaveLength(1);
+    expect(ctx.auditLog.entries).toEqual([]);
+  });
+
+  it('audits ticket.created_by_staff without the title, the description or the requestedBy text', async () => {
+    const ctx = buildCreate();
+
+    const { data } = await ctx.staff.create({
+      user: staffDev,
+      tenantKey: ACME,
+      fields: { ...newFields, requestedBy: 'María López, por WhatsApp' },
+      ip: '203.0.113.7',
+    });
+    await ctx.staff.create({ user: staffDev, tenantKey: ACME, fields: newFields });
+
+    expect(ctx.auditLog.actions()).toEqual(['ticket.created_by_staff', 'ticket.created_by_staff']);
+    const [first, second] = ctx.auditLog.entries;
+    expect(first).toEqual(expect.objectContaining({
+      action: 'ticket.created_by_staff',
+      source: 'panel',
+      actor: { userId: 'u-dev', email: 'dev@smarteam.test', accountType: 'smarteam' },
+      target: null,
+      details: { tenantKey: ACME, ticketId: data.id, code: 'ACME-0001', hasRequestedBy: true },
+      ip: '203.0.113.7',
+      expiresAt: null,
+    }));
+    expect(second.details.hasRequestedBy).toBe(false);
+    const serialized = JSON.stringify(ctx.auditLog.entries);
+    for (const needle of ['No le llegan', 'WhatsApp', 'María']) {
+      expect(serialized).not.toContain(needle);
+    }
+  });
+
+  it('still creates the ticket when the audit log fails', async () => {
+    const ctx = buildCreate();
+    ctx.staff.auditLog = { record: async () => { throw new Error('audit down'); } };
+
+    const result = await ctx.staff.create({ user: staffDev, tenantKey: ACME, fields: newFields });
+
+    expect(result.ok).toBe(true);
+  });
+
+  it('behaves afterwards like any ticket: the client replies and Smarteam resolves', async () => {
+    const ctx = buildCreate();
+    const { data } = await ctx.staff.create({ user: staffDev, tenantKey: ACME, fields: newFields });
+
+    const replied = await ctx.client.reply({ user: ana, id: data.id, fields: { body: 'Gracias' } });
+    const resolved = await ctx.staff.resolve({ user: staffDev, tenantKey: ACME, id: data.id, fields: { message: 'Listo', internalResolution: 'Causa' } });
+
+    expect(replied.ok).toBe(true);
+    expect(resolved.data.status).toBe('resuelto');
+    expect(resolved.data.firstResponseAt).toBe(data.openedAt);
+  });
+});
+
+describe('ticket views — createdBy.accountType and requestedBy (contrato 15, P3)', () => {
+  const tenant = { tenantKey: ACME, companyName: 'Acme Industrial' };
+  // Ticket guardado antes del contrato 15: sin accountType ni requestedBy.
+  const legacy = {
+    id: '0000000000000000000000aa',
+    code: 'ACME-0001',
+    title: 't',
+    description: 'd',
+    category: 'documentos',
+    status: 'abierto',
+    context: null,
+    createdBy: { userId: 'u-ana', name: 'Ana Mora', role: 'admin' },
+    attachments: [],
+    messages: [],
+    statusHistory: [],
+    openedAt: new Date('2026-10-01T00:00:00Z'),
+    lastActivityAt: new Date('2026-10-01T00:00:00Z'),
+    lastPublicAuthorType: 'cliente',
+  };
+  const bySmarteam = {
+    ...legacy,
+    createdBy: { userId: 'u-dev', name: 'Dev Smarteam', role: null, accountType: 'smarteam' },
+    requestedBy: 'María López, por WhatsApp',
+  };
+  const views = [
+    ['client list', (ticket) => toClientListItem(ticket)],
+    ['client detail', (ticket) => toClientDetail(ticket)],
+    ['staff list', (ticket) => toStaffListItem(ticket, tenant)],
+    ['staff detail', (ticket) => toStaffDetail(ticket, tenant)],
+  ];
+
+  it.each(views)('%s: a ticket saved before contract 15 reads as cliente and null', (_label, view) => {
+    const result = view(legacy);
+
+    expect(result.createdBy).toEqual({ name: 'Ana Mora', role: 'admin', accountType: 'cliente' });
+    expect(result.requestedBy).toBeNull();
+  });
+
+  it.each(views)('%s: a ticket opened by Smarteam carries accountType and requestedBy', (_label, view) => {
+    const result = view(bySmarteam);
+
+    expect(result.createdBy).toEqual({ name: 'Dev Smarteam', role: null, accountType: 'smarteam' });
+    expect(result.requestedBy).toBe('María López, por WhatsApp');
+  });
+
+  it('the client list and detail of a ticket opened by Smarteam show requestedBy and never the user id', async () => {
+    const ctx = buildCreate();
+    const { data } = await ctx.staff.create({
+      user: staffDev,
+      tenantKey: ACME,
+      fields: { ...newFields, requestedBy: 'María López, por WhatsApp' },
+    });
+
+    const list = await ctx.client.list({ user: ana, query: {} });
+    const detail = await ctx.client.get({ user: ana, id: data.id });
+
+    for (const view of [list.data.items[0], detail.data]) {
+      expect(view.createdBy).toEqual({ name: 'Dev Smarteam', role: null, accountType: 'smarteam' });
+      expect(view.requestedBy).toBe('María López, por WhatsApp');
+      expect(view).not.toHaveProperty('internalResolution');
+    }
+    expect(JSON.stringify(list.data)).not.toContain('u-dev');
   });
 });

@@ -38,6 +38,8 @@ export const TICKET_LIMITS = Object.freeze({
   TEXT_MAX: 5000,
   MAX_IMAGES: 5,
   MAX_IMAGE_BYTES: 5 * 1024 * 1024,
+  // Quién pidió un ticket que Smarteam abre a nombre de la empresa (contrato 15, P1).
+  REQUESTED_BY_MAX: 120,
   // Bandeja de Smarteam: page × pageSize no puede pasar de aquí (contrato D9).
   INBOX_PAGE_WINDOW: 1000,
 });
@@ -162,4 +164,19 @@ export function checkRequiredText(value, { label, max }) {
     return { message: `${label} supera los ${max} caracteres.` };
   }
   return { text };
+}
+
+// requestedBy (contrato 15, P1): opcional, recortado, vacío → null. { text } o { message }.
+export function checkRequestedBy(value) {
+  if (value === undefined || value === null) {
+    return { text: null };
+  }
+  if (typeof value !== 'string') {
+    return { message: 'El campo "Solicitado por" debe ser texto.' };
+  }
+  const text = value.trim();
+  if (text.length > TICKET_LIMITS.REQUESTED_BY_MAX) {
+    return { message: `El campo "Solicitado por" supera los ${TICKET_LIMITS.REQUESTED_BY_MAX} caracteres.` };
+  }
+  return { text: text || null };
 }

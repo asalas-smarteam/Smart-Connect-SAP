@@ -154,6 +154,36 @@ describe('ticketMetrics (F8, F9)', () => {
 
     expect(body.byTenant.map((row) => [row.tenantKey, row.resolved, row.open])).toEqual([['a', 2, 1], ['b', 0, 1]]);
   });
+
+  // Contrato 15, P4: nacen con la primera respuesta en 0 s; solo salen de esa mediana.
+  it('leaves tickets opened by Smarteam out of the first response median and counts them everywhere else', () => {
+    const smarteam = { accountType: 'smarteam' };
+    const opened = new Date('2026-10-07T14:00:00Z');
+    const bySmarteam = [
+      t({ createdBy: smarteam, openedAt: opened, firstResponseAt: opened, resolvedAt: new Date('2026-10-07T15:00:00Z') }),
+      t({ createdBy: smarteam, status: 'abierto', openedAt: opened, firstResponseAt: opened }),
+    ];
+    const tagged = tickets.map((ticket, index) => (index === 0 ? { ...ticket, createdBy: { accountType: 'cliente' } } : ticket));
+    const before = ticketMetrics(tagged, period, { tenants: [{ tenantKey: 'a', companyName: 'Alfa', tickets: tagged }] });
+    const after = ticketMetrics([...tagged, ...bySmarteam], period, {
+      tenants: [{ tenantKey: 'a', companyName: 'Alfa', tickets: [...tagged, ...bySmarteam] }],
+    });
+
+    expect(after.totals.medianFirstResponseSeconds).toBe(before.totals.medianFirstResponseSeconds);
+    expect(after.byTenant[0].medianFirstResponseSeconds).toBe(before.byTenant[0].medianFirstResponseSeconds);
+    expect(after.totals.resolved).toBe(before.totals.resolved + 1);
+    expect(after.totals.open).toBe(before.totals.open + 1);
+    expect(after.totals.openWithoutFirstResponse).toBe(before.totals.openWithoutFirstResponse);
+    expect(after.byTenant[0].resolved).toBe(before.byTenant[0].resolved + 1);
+    expect(after.byTenant[0].open).toBe(before.byTenant[0].open + 1);
+    expect(after.byCategory.find((row) => row.category === 'documentos').resolved)
+      .toBe(before.byCategory.find((row) => row.category === 'documentos').resolved + 1);
+    expect(after.buckets.find((bucket) => bucket.key === 'lt4h').count)
+      .toBe(before.buckets.find((bucket) => bucket.key === 'lt4h').count + 1);
+    // Sin la exclusión, el 0 s sí movería la mediana: la prueba no pasa por casualidad.
+    const unfiltered = ticketMetrics([...tagged, ...bySmarteam.map((ticket) => ({ ...ticket, createdBy: null }))], period);
+    expect(unfiltered.totals.medianFirstResponseSeconds).not.toBe(before.totals.medianFirstResponseSeconds);
+  });
 });
 
 // Plan 9 (contrato 11): los mismos tickets que la prueba de la API simulada del front

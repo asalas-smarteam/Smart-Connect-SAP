@@ -1,6 +1,8 @@
 import { readTicketForm } from '../panel/multipartImages.js';
 import { jsonBody, sendAttachment, sendResult } from './panelTickets.controller.js';
 
+// Mismo formulario que POST /tickets del cliente, más quién lo pidió (contrato 15, P1).
+const CREATE_FIELDS = ['title', 'description', 'category', 'contextType', 'contextId', 'requestedBy'];
 const MESSAGE_FIELDS = ['body'];
 const RESOLVE_FIELDS = ['message', 'internalResolution'];
 
@@ -19,6 +21,19 @@ export function createPanelStaffTicketsController({ useCases }) {
 
     async summary(req, reply) {
       return sendResult(reply, await useCases.staffInbox.summary());
+    },
+
+    // Ticket a nombre de la empresa de la ruta (contrato 15, P1).
+    async create(req, reply) {
+      const { tenantKey } = req.params;
+      const { fields, images } = await readTicketForm(req, CREATE_FIELDS);
+      return sendResult(reply, await useCases.staffTickets.create({
+        user: staffUser(req),
+        tenantKey,
+        fields,
+        images,
+        ip: req.panelClientIp ?? null,
+      }));
     },
 
     async get(req, reply) {

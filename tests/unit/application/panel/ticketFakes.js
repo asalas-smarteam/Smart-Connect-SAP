@@ -140,8 +140,9 @@ export class InMemoryTicketRepository {
       .filter((ticket) => ticket.status !== 'resuelto'
         || inRange(ticket.resolvedAt, window.previousFrom, window.to)
         || inRange(ticket.openedAt, window.from, window.to))
-      .map(({ id, status, category: ticketCategory, openedAt, firstResponseAt, resolvedAt, reopenCount }) => clone({
+      .map(({ id, status, category: ticketCategory, openedAt, firstResponseAt, resolvedAt, reopenCount, createdBy }) => clone({
         id, status, category: ticketCategory, openedAt, firstResponseAt: firstResponseAt ?? null, resolvedAt: resolvedAt ?? null, reopenCount: reopenCount ?? 0,
+        createdBy: { accountType: createdBy?.accountType ?? 'cliente' },
       }));
   }
 

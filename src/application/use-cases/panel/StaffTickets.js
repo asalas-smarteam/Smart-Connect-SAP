@@ -3,10 +3,13 @@ import {
   TICKET_STATUSES,
   canResolve,
   canStaffSetStatus,
+  checkRequestedBy,
   statusAfterStaffMessage,
 } from '#domain/panel/tickets.js';
-import { fail, panelReasons } from './panelReasons.js';
+import { AUDIT_ACTIONS } from '#domain/panel/auditActions.js';
+import { fail, panelReasons, validationError } from './panelReasons.js';
 import { toStaffDetail } from './ticketView.js';
+import { NO_AUDIT_LOG, actorOf, buildAuditEntry, recordAudit } from './panelAudit.js';
 import {
   applyTicketChange,
   checkImages,
@@ -15,8 +18,10 @@ import {
   messageEntry,
   openTicketAttachment,
   requireText,
+  saveNewTicket,
   storeImages,
   systemClock,
+  validateNewTicket,
 } from './ticketCommon.js';
 
 const SIDE = TICKET_SIDES.SMARTEAM;
@@ -25,18 +30,37 @@ const SIDE = TICKET_SIDES.SMARTEAM;
 // contra el directorio de empresas (SaaSClients) ANTES de tocar la base del tenant: un tenantKey
 // inventado da not_found y nunca abre una conexión.
 export class StaffTickets {
-  constructor({ ticketRepository, attachmentStore, tenantDirectory, now = systemClock }) {
+  constructor({
+    ticketRepository,
+    attachmentStore,
+    tenantDirectory,
+    contextReader = null,
+    tenantDbPrefix = '',
+    auditLog = NO_AUDIT_LOG,
+    now = systemClock,
+  }) {
     this.ticketRepository = ticketRepository;
     this.attachmentStore = attachmentStore;
     this.tenantDirectory = tenantDirectory;
+    // Solo para crear tickets con contexto (contrato 15): se lee en el tenant de la ruta.
+    this.contextReader = contextReader;
+    this.tenantDbPrefix = tenantDbPrefix;
+    this.auditLog = auditLog;
     this.now = now;
   }
 
+  async findTenant(tenantKey) {
+    if (typeof tenantKey !== 'string' || !tenantKey) {
+      return null;
+    }
+    return this.tenantDirectory.findByKey(tenantKey);
+  }
+
   async load(tenantKey, id) {
-    if (typeof tenantKey !== 'string' || !tenantKey || typeof id !== 'string') {
+    if (typeof id !== 'string') {
       return fail(panelReasons.NOT_FOUND);
     }
-    const tenant = await this.tenantDirectory.findByKey(tenantKey);
+    const tenant = await this.findTenant(tenantKey);
     if (!tenant) {
       return fail(panelReasons.NOT_FOUND);
     }
@@ -56,6 +80,70 @@ export class StaffTickets {
       change,
       uploaded,
     });
+  }
+
+  // Ticket abierto por Smarteam a nombre de la empresa de la ruta (contrato 15, P1 y P2). Mismas
+  // validaciones que el del cliente, mismo contador y código del tenant. Nace con la primera
+  // respuesta cumplida (firstResponseAt = openedAt) y con novedad para el cliente.
+  async create({ user, tenantKey, fields = {}, images = [], ip = null }) {
+    const tenant = await this.findTenant(tenantKey);
+    if (!tenant) {
+      return fail(panelReasons.NOT_FOUND);
+    }
+    const requestedBy = checkRequestedBy(fields.requestedBy);
+    if (requestedBy.message) {
+      return validationError(requestedBy.message);
+    }
+    const valid = await validateNewTicket({
+      contextReader: this.contextReader,
+      tenantKey: tenant.tenantKey,
+      fields,
+      images,
+    });
+    if (!valid.ok) {
+      return valid;
+    }
+
+    const at = this.now();
+    const ticket = await saveNewTicket({
+      ticketRepository: this.ticketRepository,
+      attachmentStore: this.attachmentStore,
+      tenantKey: tenant.tenantKey,
+      tenantDbPrefix: this.tenantDbPrefix,
+      valid,
+      side: SIDE,
+      user,
+      at,
+      opening: {
+        createdBy: {
+          userId: user?.id ? String(user.id) : null,
+          name: user?.name ?? null,
+          role: null,
+          accountType: TICKET_SIDES.SMARTEAM,
+        },
+        requestedBy: requestedBy.text,
+        firstResponseAt: at,
+        staffLastSeenAt: at,
+        clientLastSeenAt: null,
+      },
+    });
+
+    // Después de guardar y best effort. Ni el título, ni la descripción, ni el texto de requestedBy.
+    await recordAudit(this.auditLog, buildAuditEntry({
+      action: AUDIT_ACTIONS.TICKET_CREATED_BY_STAFF,
+      actor: actorOf(user),
+      target: null,
+      details: {
+        tenantKey: tenant.tenantKey,
+        ticketId: String(ticket.id),
+        code: ticket.code,
+        hasRequestedBy: requestedBy.text !== null,
+      },
+      ip,
+      at,
+    }));
+
+    return { ok: true, statusCode: 201, data: toStaffDetail(ticket, tenant) };
   }
 
   async get({ tenantKey, id }) {

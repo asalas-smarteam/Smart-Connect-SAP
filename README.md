@@ -585,6 +585,17 @@ Plan: `docs/superpowers/plans/2026-11-20-14-edicion-responsables.md`. Contrato: 
 - `sync` vuelve a traer los responsables del CRM de cada credencial del tenant (mismo `fetchOwners` y renovación de token del núcleo): inserta los que faltan como el seed y refresca nombre y correo sin mover `updatedAt`. Nunca toca códigos, `active` ni `source`, y nunca borra. 1 por minuto por tenant (429 con `Retry-After`); CRM caído o sin credencial → 502 `crm_unavailable`.
 - Cada cambio real queda en `OwnerMappingHistory` en la base del tenant (quién, cuándo, `from`/`to`); sin TTL. La API admin `/mappings/owners` no cambia.
 
+### Tickets abiertos por Smarteam (plan 13)
+Plan: `docs/superpowers/plans/2026-11-23 15-tickets-por-smarteam.md`. Contrato: `docs/contrato-backend/15-tickets-por-smarteam.md`.
+
+| Método y ruta | Acceso |
+| --- | --- |
+| `POST /panel/api/staff/tenants/:tenantKey/tickets` (multipart) | `staff.tickets`, solo Smarteam |
+
+- Smarteam abre un ticket a nombre de la empresa de la ruta (suspendida incluida): mismos campos y validaciones que `POST /tickets` más `requestedBy` (opcional, máx. 120). Mismo contador y código del tenant; el contexto se busca en esa empresa.
+- Se guarda con `createdBy.accountType: 'smarteam'`, `firstResponseAt = openedAt` y novedad para el cliente. Todas las vistas de ticket traen `createdBy.accountType` (los viejos salen `'cliente'`) y `requestedBy`.
+- La mediana de primera respuesta de las métricas excluye estos tickets; todo lo demás los cuenta. Queda `ticket.created_by_staff` en `PanelAuditLogs` (sin título, descripción ni texto de `requestedBy`).
+
 El contrato con el front está en `docs/contrato-backend/`.
 
 ## 19. Guía de contribución

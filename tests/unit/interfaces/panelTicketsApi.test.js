@@ -55,6 +55,7 @@ async function buildApp() {
   const contextReader = new FakeContextReader({
     events: { [ACME]: { [EVENT_ID]: { _id: EVENT_ID, eventType: 'createQuotation', status: 'errored', lastError: 'boom', payload: { deal: { hs_object_id: '9' } }, sapAudit: { x: 1 } } } },
   });
+  const auditLog = new RecordingAuditLog();
   const useCases = buildPanelUseCases({
     secret: SECRET,
     userRepository: new InMemoryPanelUserRepository([staff, ana, otro]),
@@ -62,7 +63,7 @@ async function buildApp() {
     passwordHasher: new FakePasswordHasher(),
     temporaryPasswordGenerator: new SequenceTemporaryPassword(),
     loginAttempts: new FakeLoginAttempts(),
-    auditLog: new RecordingAuditLog(),
+    auditLog,
     revokedSessions: new FakeRevokedSessions(),
     sessionToken: tokens,
     ticketRepository,
@@ -86,6 +87,7 @@ async function buildApp() {
     app,
     ticketRepository,
     attachmentStore,
+    auditLog,
     cookies: { staff: cookieFor(staff), ana: cookieFor(ana), otro: cookieFor(otro) },
   };
 }
@@ -346,6 +348,131 @@ describe('/panel/api tickets — Smarteam', () => {
     const response = await send(ctx.app, { url: '/staff/tickets', cookie: ctx.cookies.ana });
 
     expect(response.statusCode).toBe(403);
+  });
+});
+
+// Contrato 15: Smarteam abre un ticket a nombre de la empresa de la ruta.
+describe('/panel/api staff ticket creation (contrato 15)', () => {
+  let ctx;
+  beforeEach(async () => {
+    ctx = await buildApp();
+  });
+  afterEach(async () => {
+    await ctx.app.close();
+  });
+
+  function staffCreate(tenantKey = ACME, fields = {}, files = [], cookie = ctx.cookies.staff) {
+    return send(ctx.app, {
+      method: 'POST',
+      url: `/staff/tenants/${tenantKey}/tickets`,
+      cookie,
+      form: multipart({ title: 'No llegó', description: 'Lo pidió por WhatsApp', category: 'documentos', ...fields }, files),
+    });
+  }
+
+  it('answers 201 with the staff detail, the id and the code of the route company', async () => {
+    await createTicket(ctx);
+
+    const response = await staffCreate(ACME, { requestedBy: ' María López, por WhatsApp ' }, [{ data: PNG }]);
+
+    expect(response.statusCode).toBe(201);
+    const body = response.json();
+    expect(body.id).toMatch(/^[0-9a-f]{24}$/);
+    expect(body).toEqual(expect.objectContaining({
+      code: 'ACME-0002',
+      tenantKey: ACME,
+      companyName: 'Acme Industrial',
+      status: 'abierto',
+      createdBy: { name: 'Dev Smarteam', role: null, accountType: 'smarteam' },
+      requestedBy: 'María López, por WhatsApp',
+      firstResponseAt: body.openedAt,
+      hasNews: false,
+    }));
+    expect(body.attachments.map((attachment) => attachment.contentType)).toEqual(['image/png']);
+    expect(response.headers['cache-control']).toBe('no-store');
+    expect(ctx.auditLog.entries.find((entry) => entry.action === 'ticket.created_by_staff').details)
+      .toEqual({ tenantKey: ACME, ticketId: body.id, code: 'ACME-0002', hasRequestedBy: true });
+  });
+
+  it('the client sees the ticket with news, createdBy and requestedBy', async () => {
+    const { id } = (await staffCreate(ACME, { requestedBy: 'María López' })).json();
+
+    const list = await send(ctx.app, { url: '/tickets', cookie: ctx.cookies.ana });
+    const detail = await send(ctx.app, { url: `/tickets/${id}`, cookie: ctx.cookies.ana });
+    const inbox = await send(ctx.app, { url: '/staff/tickets', cookie: ctx.cookies.staff });
+
+    expect(list.json().items[0]).toEqual(expect.objectContaining({
+      id,
+      hasNews: true,
+      createdBy: { name: 'Dev Smarteam', role: null, accountType: 'smarteam' },
+      requestedBy: 'María López',
+    }));
+    expect(detail.json()).toEqual(expect.objectContaining({ id, requestedBy: 'María López' }));
+    expect(hasKeyDeep(detail.json(), 'internalResolution')).toBe(false);
+    expect(inbox.json().items[0]).toEqual(expect.objectContaining({ id, hasNews: false, requestedBy: 'María López' }));
+  });
+
+  it('answers 403 to a client account', async () => {
+    const response = await staffCreate(ACME, {}, [], ctx.cookies.ana);
+
+    expect(response.statusCode).toBe(403);
+    expect(response.json().error).toBe('forbidden');
+    expect(ctx.ticketRepository.tickets(ACME)).toHaveLength(0);
+  });
+
+  it('answers 404 for an unknown tenant without touching any database', async () => {
+    const response = await staffCreate('sap_integration_fantasma');
+
+    expect(response.statusCode).toBe(404);
+    expect(response.json()).toEqual({ error: 'not_found' });
+    expect(ctx.ticketRepository.touchedTenants).toEqual([]);
+  });
+
+  it('accepts a suspended company', async () => {
+    const response = await staffCreate(INITECH);
+
+    expect(response.statusCode).toBe(201);
+    expect(response.json().code).toBe('INITECH-0001');
+  });
+
+  it('answers 404 for a context of another company', async () => {
+    const response = await staffCreate(INITECH, { contextType: 'webhookEvent', contextId: EVENT_ID });
+
+    expect(response.statusCode).toBe(404);
+    expect(response.json()).toEqual({ error: 'not_found' });
+    expect(ctx.ticketRepository.tickets(INITECH)).toHaveLength(0);
+  });
+
+  it('answers 400 when requestedBy is over 120 characters', async () => {
+    const response = await staffCreate(ACME, { requestedBy: 'x'.repeat(121) });
+
+    expect(response.statusCode).toBe(400);
+    expect(response.json()).toEqual({
+      error: 'validation_error',
+      message: 'El campo "Solicitado por" supera los 120 caracteres.',
+    });
+    expect(ctx.ticketRepository.tickets(ACME)).toHaveLength(0);
+  });
+
+  it('answers the same validation errors as the client', async () => {
+    const response = await staffCreate(ACME, { title: '' });
+
+    expect(response.statusCode).toBe(400);
+    expect(response.json()).toEqual({ error: 'validation_error', message: 'El título es obligatorio.' });
+  });
+
+  it('answers 403 missing_panel_header without X-Panel-Request', async () => {
+    const form = multipart({ title: 'No llegó', description: 'Detalle', category: 'documentos' });
+    const response = await ctx.app.inject({
+      method: 'POST',
+      url: `/panel/api/staff/tenants/${ACME}/tickets`,
+      payload: form.payload,
+      headers: { cookie: ctx.cookies.staff, 'content-type': form.contentType },
+    });
+
+    expect(response.statusCode).toBe(403);
+    expect(response.json().error).toBe('missing_panel_header');
+    expect(ctx.ticketRepository.tickets(ACME)).toHaveLength(0);
   });
 });
 

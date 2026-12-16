@@ -1,5 +1,14 @@
-import { TICKET_LIMITS, checkRequiredText } from '#domain/panel/tickets.js';
+import {
+  TICKET_CONTEXT_TYPES,
+  TICKET_LIMITS,
+  TICKET_STATUSES,
+  checkRequiredText,
+  isTicketCategory,
+  isTicketContextType,
+  ticketCode,
+} from '#domain/panel/tickets.js';
 import { detectImageType, safeAttachmentFilename } from '#domain/panel/imageType.js';
+import { toEventView, toSyncView } from '#domain/panel/operationViews.js';
 import { fail, panelReasons, validationError } from './panelReasons.js';
 
 // Piezas compartidas por los casos de uso de tickets de cliente y de Smarteam.
@@ -128,4 +137,110 @@ export function laterDate(current, next) {
     return next;
   }
   return new Date(current).getTime() >= next.getTime() ? current : next;
+}
+
+// Contexto de un ticket nuevo (evento o sync), leído SOLO en el tenant indicado: el de la sesión
+// para el cliente, el de la ruta para Smarteam. null si no está ahí.
+export async function readTicketContext(contextReader, tenantKey, contextType, contextId) {
+  if (contextType === TICKET_CONTEXT_TYPES.WEBHOOK_EVENT) {
+    const snapshot = toEventView(await contextReader.readEvent(tenantKey, contextId));
+    return snapshot ? { type: contextType, refId: snapshot.id, snapshot } : null;
+  }
+  const found = await contextReader.readSync(tenantKey, contextId);
+  const snapshot = found ? toSyncView(found.sync, found.task) : null;
+  return snapshot ? { type: contextType, refId: snapshot.id, snapshot } : null;
+}
+
+// Validación de un ticket nuevo, igual para el cliente y para Smarteam (contrato D6 y 15, P1):
+// título, descripción, categoría, contexto del tenant e imágenes, en ese orden. Devuelve
+// { ok: true, title, description, category, context, images } o el fallo.
+export async function validateNewTicket({ contextReader, tenantKey, fields = {}, images = [] }) {
+  const title = requireText(fields.title, { label: 'El título', max: TICKET_LIMITS.TITLE_MAX });
+  if (!title.ok) {
+    return title;
+  }
+  const description = requireText(fields.description, { label: 'La descripción' });
+  if (!description.ok) {
+    return description;
+  }
+  if (!isTicketCategory(fields.category)) {
+    return validationError('Elige una categoría.');
+  }
+
+  let context = null;
+  const { contextType, contextId } = fields;
+  if (contextType || contextId) {
+    if (!isTicketContextType(contextType) || typeof contextId !== 'string' || !contextId) {
+      return validationError('Contexto inválido.');
+    }
+    // Solo registros del tenant indicado; si no está ahí, 404 (no se confirma que exista).
+    context = await readTicketContext(contextReader, tenantKey, contextType, contextId);
+    if (!context) {
+      return fail(panelReasons.NOT_FOUND);
+    }
+  }
+
+  const checkedImages = checkImages(images);
+  if (!checkedImages.ok) {
+    return checkedImages;
+  }
+
+  return {
+    ok: true,
+    title: title.text,
+    description: description.text,
+    category: fields.category,
+    context,
+    images: checkedImages.images,
+  };
+}
+
+// Guarda un ticket ya validado en el tenant: sube las imágenes de la apertura y crea el documento
+// con el contador y el código del tenant. `opening` pisa lo que cambia según quién lo abre
+// (createdBy, marcas de visto, primera respuesta, requestedBy). Si el insert falla, borra las
+// imágenes subidas y relanza.
+export async function saveNewTicket({
+  ticketRepository,
+  attachmentStore,
+  tenantKey,
+  tenantDbPrefix = '',
+  valid,
+  side,
+  user,
+  at,
+  opening = {},
+}) {
+  const id = ticketRepository.newId();
+  const attachments = await storeImages(attachmentStore, tenantKey, id, valid.images);
+
+  try {
+    return await ticketRepository.create(tenantKey, {
+      id,
+      title: valid.title,
+      description: valid.description,
+      category: valid.category,
+      status: TICKET_STATUSES.ABIERTO,
+      context: valid.context,
+      createdBy: null,
+      requestedBy: null,
+      attachments,
+      messages: [],
+      internalResolution: null,
+      statusHistory: [historyEntry({ from: null, to: TICKET_STATUSES.ABIERTO, side, user, at })],
+      openedAt: at,
+      firstResponseAt: null,
+      resolvedAt: null,
+      reopenCount: 0,
+      lastActivityAt: at,
+      lastPublicAuthorType: side,
+      clientLastSeenAt: null,
+      staffLastSeenAt: null,
+      ...opening,
+    }, {
+      codeFor: (number) => ticketCode(tenantKey, number, tenantDbPrefix),
+    });
+  } catch (error) {
+    await removeImages(attachmentStore, tenantKey, attachments);
+    throw error;
+  }
 }

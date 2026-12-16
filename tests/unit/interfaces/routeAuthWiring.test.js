@@ -349,6 +349,8 @@ const PANEL_ROUTES = [
   // Bandeja y acciones de Smarteam: staff.tickets.
   ['GET', '/panel/api/staff/tickets', 'staff.tickets'],
   ['GET', '/panel/api/staff/tickets/summary', 'staff.tickets'],
+  // Contrato 15: Smarteam abre un ticket a nombre de la empresa.
+  ['POST', '/panel/api/staff/tenants/sap_integration_acme/tickets', 'staff account + staff.tickets'],
   ['GET', '/panel/api/staff/tenants/sap_integration_acme/tickets/ffffffffffffffffffffffff', 'staff.tickets'],
   ['POST', '/panel/api/staff/tenants/sap_integration_acme/tickets/ffffffffffffffffffffffff/messages', 'staff.tickets'],
   ['POST', '/panel/api/staff/tenants/sap_integration_acme/tickets/ffffffffffffffffffffffff/status', 'staff.tickets'],
