@@ -99,4 +99,25 @@ describe('MappingSyncRepository', () => {
 
     expect(mapped).toEqual([{ properties: { address: 'Main St' } }]);
   });
+
+  it('passes excludeValues through the mapping DTO only when configured', async () => {
+    const fieldMappingRepository = {
+      findByCredentialObjectAndContext: jest.fn().mockResolvedValue([
+        { _id: 'm-1', sourceField: 'a.b', targetField: 'with', isActive: true, excludeValues: ['ROLE_X'] },
+        { _id: 'm-2', sourceField: 'a.c', targetField: 'without', isActive: true },
+        { _id: 'm-3', sourceField: 'a.d', targetField: 'empty', isActive: true, excludeValues: [] },
+      ]),
+    };
+    const repository = new MappingSyncRepository({ fieldMappingRepository });
+
+    const mappings = await repository.findMappings({
+      tenantContext: { tenantModels: { FieldMapping: {} } },
+      hubspotCredentialId: 'cred-1',
+      objectType: 'company',
+    });
+
+    expect(mappings[0].excludeValues).toEqual(['ROLE_X']);
+    expect(mappings[1]).not.toHaveProperty('excludeValues');
+    expect(mappings[2]).not.toHaveProperty('excludeValues');
+  });
 });

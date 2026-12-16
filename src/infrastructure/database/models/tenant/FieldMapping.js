@@ -76,6 +76,14 @@ export const fieldMappingSchema = new Schema(
       type: Boolean,
       default: false,
     },
+    // Values that must never be emitted for THIS mapping's target property.
+    // They are dropped before a collection row is picked, so the next row wins.
+    // `default: undefined` keeps the field absent unless it is set explicitly
+    // (Mongoose would otherwise store an empty array on every document).
+    excludeValues: {
+      type: [String],
+      default: undefined,
+    },
   },
   {
     timestamps: false,
