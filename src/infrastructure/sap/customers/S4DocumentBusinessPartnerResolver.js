@@ -1,6 +1,7 @@
 import { mapHubspotToSapFields } from '#domain/orders/order-builder.service.js';
 import { buildS4BusinessPartnerCreatePayload } from '#domain/business-partners/s4-business-partner-payload.service.js';
 import { resolveBusinessPartnerSyncPlan } from '#application/use-cases/webhookQuotationSupport.js';
+import { S4BusinessPartnerExtender } from './S4BusinessPartnerExtender.js';
 import { PermanentWebhookError } from '#shared/errors/index.js';
 import { escapeODataString, toNonEmptyString } from '#shared/utils/string.utils.js';
 
@@ -48,6 +49,7 @@ export class S4DocumentBusinessPartnerResolver {
     hubspotWebhookAdapter,
     webhookReferenceRepository,
     logger = { warn: () => {} },
+    businessPartnerExtender = null,
   }) {
     if (!transport) {
       throw new Error('transport is required for S4DocumentBusinessPartnerResolver');
@@ -58,6 +60,10 @@ export class S4DocumentBusinessPartnerResolver {
     this.hubspotWebhookAdapter = hubspotWebhookAdapter;
     this.webhookReferenceRepository = webhookReferenceRepository;
     this.logger = logger;
+    // Optional collaborator; by default built from the same transport. It does nothing unless
+    // the creation config enables `extendExisting`.
+    this.businessPartnerExtender = businessPartnerExtender
+      ?? new S4BusinessPartnerExtender({ transport, logger });
   }
 
   async findByKey(businessPartner) {
@@ -180,6 +186,32 @@ export class S4DocumentBusinessPartnerResolver {
     };
   }
 
+  // A partner that already exists may lack the deal's company code or sales area. Extending it
+  // here, before the quotation is built, is what keeps SAP from rejecting the document. SAP
+  // errors propagate: a half-extended partner must stop the document, not be hidden.
+  async buildFoundResult({ found, matchedBy, salesArea, creationConfig, category }) {
+    const cardCode = toNonEmptyString(found.BusinessPartner);
+    const extension = await this.businessPartnerExtender.ensureExtended({
+      businessPartner: cardCode,
+      salesArea,
+      creationConfig,
+      category,
+    });
+
+    return {
+      cardCode,
+      created: false,
+      matchedBy,
+      businessPartner: found,
+      requestPayload: null,
+      responsePayload: {
+        matchedBy,
+        businessPartner: found,
+        ...(extension ? { extension } : {}),
+      },
+    };
+  }
+
   async resolveBusinessPartner({
     mappedCompany,
     defaultFindSAP,
@@ -198,14 +230,9 @@ export class S4DocumentBusinessPartnerResolver {
         : await this.findByField(primaryField, primaryValue);
 
       if (found?.BusinessPartner) {
-        return {
-          cardCode: toNonEmptyString(found.BusinessPartner),
-          created: false,
-          matchedBy: primaryField,
-          businessPartner: found,
-          requestPayload: null,
-          responsePayload: { matchedBy: primaryField, businessPartner: found },
-        };
+        return this.buildFoundResult({
+          found, matchedBy: primaryField, salesArea, creationConfig, category,
+        });
       }
     } else {
       // Sin valor no se emite NINGUNA búsqueda primaria y el flujo se va directo al fallback o
@@ -225,14 +252,9 @@ export class S4DocumentBusinessPartnerResolver {
       const found = await this.findByField(fallbackField, fallbackValue);
 
       if (found?.BusinessPartner) {
-        return {
-          cardCode: toNonEmptyString(found.BusinessPartner),
-          created: false,
-          matchedBy: fallbackField,
-          businessPartner: found,
-          requestPayload: null,
-          responsePayload: { matchedBy: fallbackField, businessPartner: found },
-        };
+        return this.buildFoundResult({
+          found, matchedBy: fallbackField, salesArea, creationConfig, category,
+        });
       }
     }
 

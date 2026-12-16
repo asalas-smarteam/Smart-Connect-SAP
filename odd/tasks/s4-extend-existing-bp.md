@@ -26,7 +26,7 @@ Out: creation path, B1, application layer, any SAP or Mongo write from this work
 - [x] T1 Config: normalize `extendExisting` (enabled literal true, default field lists). Test first.
 - [x] T2 Domain helper `resolveS4CompanyCode` (channel > org > defaults). Test first.
 - [x] T3 `S4BusinessPartnerExtender` (all scenarios and errors). Test first.
-- [ ] T4 Resolver wiring in both found branches + factory + spec doc.
+- [x] T4 Resolver wiring in both found branches + factory + spec doc.
 
 ## Route declaration
 
@@ -34,4 +34,7 @@ Delegated direct: one writer, 2+ non-trivial files.
 
 ## Verification evidence
 
-(filled in as tasks close)
+- RED observed before each task (config/helper 13 failing, extender module missing, resolver 4 failing).
+- Final results recorded in the writer report (focused tests, architecture test, full suites).
+- Factory untouched: the resolver builds its default extender from the same (recorded) transport.
+- Commits: config+helper, extender, resolver wiring.

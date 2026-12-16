@@ -74,6 +74,7 @@ function buildResolver({
   transport,
   defaultFindSAP = 'BusinessPartner',
   creationConfig = CREATION_CONFIG,
+  businessPartnerExtender,
   hubspotWebhookAdapter = {
     getAccessToken: async () => 'token-1',
     updateBusinessPartnerIds: async () => ({ company: { ok: true } }),
@@ -81,6 +82,7 @@ function buildResolver({
 }) {
   return new S4DocumentBusinessPartnerResolver({
     transport,
+    ...(businessPartnerExtender ? { businessPartnerExtender } : {}),
     runtimeRepository: {
       resolveDefaultFindSAP: async () => defaultFindSAP,
     },
@@ -462,6 +464,121 @@ describe('S4DocumentBusinessPartnerResolver', () => {
 
       expect(result.contactIsBusinessPartner).toBe(false);
       expect(hubspotWebhookAdapter.updateBusinessPartnerIds).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('extending an existing business partner', () => {
+    const EXTEND_CONFIG = {
+      ...CREATION_CONFIG,
+      extendExisting: {
+        enabled: true,
+        companyFields: ['ReconciliationAccount', 'PaymentTerms'],
+        salesAreaFields: ['PaymentTerms', 'CustomerPricingProcedure'],
+      },
+    };
+
+    const buildExtender = (result = { extended: { company: true, salesArea: false }, requests: [] }) => ({
+      ensureExtended: jest.fn().mockResolvedValue(result),
+    });
+
+    it('extends a partner found by the primary field', async () => {
+      const request = jest.fn().mockResolvedValue({ BusinessPartner: '100053' });
+      const extender = buildExtender();
+      const resolver = buildResolver({ transport: { request }, creationConfig: EXTEND_CONFIG, businessPartnerExtender: extender });
+      const args = buildArgs({ company: { idsap: '100053', name: 'ACME S.A.' } });
+
+      const result = await resolver.findOrCreateForDocument(args);
+
+      expect(extender.ensureExtended).toHaveBeenCalledTimes(1);
+      expect(extender.ensureExtended).toHaveBeenCalledWith(expect.objectContaining({
+        businessPartner: '100053',
+        salesArea: args.salesArea,
+        creationConfig: EXTEND_CONFIG,
+        category: 'organization',
+      }));
+      expect(result.businessPartnerResult.created).toBe(false);
+      expect(args.auditTrail.response_SAP.businessPartner.extension).toEqual(
+        { extended: { company: true, salesArea: false }, requests: [] }
+      );
+    });
+
+    it('extends a partner found by the fallback field', async () => {
+      const request = jest.fn()
+        .mockResolvedValueOnce([{ BusinessPartner: '200001' }]);
+      const extender = buildExtender();
+      const resolver = buildResolver({ transport: { request }, creationConfig: EXTEND_CONFIG, businessPartnerExtender: extender });
+
+      const result = await resolver.findOrCreateForDocument(buildArgs());
+
+      expect(result.businessPartnerResult.matchedBy).toBe('to_Customer.BPTaxLongNumber');
+      expect(extender.ensureExtended).toHaveBeenCalledWith(expect.objectContaining({ businessPartner: '200001' }));
+    });
+
+    it('extends BEFORE returning, so a failing extension aborts the document', async () => {
+      const request = jest.fn().mockResolvedValue({ BusinessPartner: '100053' });
+      const failure = new Error('SAP rejected the extension');
+      const extender = { ensureExtended: jest.fn().mockRejectedValue(failure) };
+      const resolver = buildResolver({ transport: { request }, creationConfig: EXTEND_CONFIG, businessPartnerExtender: extender });
+
+      await expect(resolver.findOrCreateForDocument(buildArgs({
+        company: { idsap: '100053', name: 'ACME S.A.' },
+      }))).rejects.toBe(failure);
+    });
+
+    it('does not extend a partner that was just created', async () => {
+      const request = jest.fn()
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce({ BusinessPartner: '300001' });
+      const extender = buildExtender();
+      const resolver = buildResolver({ transport: { request }, creationConfig: EXTEND_CONFIG, businessPartnerExtender: extender });
+
+      const result = await resolver.findOrCreateForDocument(buildArgs());
+
+      expect(result.businessPartnerResult.created).toBe(true);
+      expect(extender.ensureExtended).not.toHaveBeenCalled();
+    });
+
+    it('keeps the old behavior and responsePayload when the default extender is disabled', async () => {
+      const request = jest.fn().mockResolvedValue({ BusinessPartner: '100053' });
+      const resolver = buildResolver({ transport: { request }, creationConfig: CREATION_CONFIG });
+      const args = buildArgs({ company: { idsap: '100053', name: 'ACME S.A.' } });
+
+      await resolver.findOrCreateForDocument(args);
+
+      expect(request).toHaveBeenCalledTimes(1);
+      expect(args.auditTrail.response_SAP.businessPartner).toEqual({
+        matchedBy: 'BusinessPartner',
+        businessPartner: { BusinessPartner: '100053' },
+      });
+    });
+
+    it('builds a default extender from the same transport when none is injected', async () => {
+      const request = jest.fn(async ({ method, path }) => {
+        if (method === 'get' && path.includes('A_Customer(')) {
+          return {
+            Customer: '100053',
+            to_CustomerCompany: [{ CompanyCode: '2000', ReconciliationAccount: '0013100000', PaymentTerms: 'Z060' }],
+            to_CustomerSalesArea: [{
+              SalesOrganization: 'MQGT', DistributionChannel: '01', Division: '00',
+              PaymentTerms: 'Z045', CustomerPricingProcedure: '1',
+            }],
+          };
+        }
+        if (method === 'get') {
+          return { BusinessPartner: '100053' };
+        }
+        return { ok: true };
+      });
+      const resolver = buildResolver({ transport: { request }, creationConfig: EXTEND_CONFIG });
+
+      await resolver.findOrCreateForDocument(buildArgs({ company: { idsap: '100053', name: 'ACME S.A.' } }));
+
+      const posts = request.mock.calls.map(([arg]) => arg).filter((arg) => arg.method === 'post');
+      expect(posts).toEqual([{
+        method: 'post',
+        path: '/API_BUSINESS_PARTNER/A_CustomerCompany',
+        body: { Customer: '100053', CompanyCode: '1000', ReconciliationAccount: '0013100000', PaymentTerms: 'Z060' },
+      }]);
     });
   });
 });
