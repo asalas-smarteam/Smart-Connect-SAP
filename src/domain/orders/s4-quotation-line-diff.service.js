@@ -93,8 +93,12 @@ export function planS4QuotationLineChanges({ linkLines, sapItems, lineItems, ite
     const mappedLineNum = lineNumByLineItemId.get(id);
     const current = mappedLineNum === undefined ? null : sapByLineNum.get(mappedLineNum);
 
-    if (!current) {
+    if (mappedLineNum === undefined) {
       pendingAdditions.push({ lineItem, id });
+    } else if (!current) {
+      throw new PermanentWebhookError(
+        `The link maps HubSpot line item ${id} to S/4 item ${mappedLineNum}, which the quotation does not have; the stored line numbers do not match SAP (legacy link), so the quotation cannot be updated safely`
+      );
     } else if (current.material !== desired.material) {
       pendingAdditions.push({ lineItem, id });
       removals.add(current.lineNum);

@@ -113,12 +113,15 @@ describe('planS4QuotationLineChanges', () => {
     expect(result.removals).toEqual([10]);
   });
 
-  it('treats a mapped line missing in SAP as an addition', () => {
-    const result = plan({
-      sapItems: [sapItem(10)],
-      lineItems: [lineItem('li-1', 'A10', 1, 10), lineItem('li-2', 'A20', 1, 10)],
-    });
-    expect(result.additions.map((a) => a.hubspotLineItemId)).toEqual(['li-2']);
+  // A link line pointing at an item number SAP does not have (e.g. a legacy link that stored the
+  // array index) must stop the edit: treating it as new would duplicate every line in SAP.
+  it('fails naming the line when a mapped item number does not exist in SAP', () => {
+    expect(() => plan({
+      linkLines: [
+        { hubspotLineItemId: 'li-1', sapLineNum: 0 },
+        { hubspotLineItemId: 'li-2', sapLineNum: 1 },
+      ],
+    })).toThrow(/li-1.*item 0|item 0.*li-1/);
   });
 
   it('does not touch prices when no price condition is configured', () => {
