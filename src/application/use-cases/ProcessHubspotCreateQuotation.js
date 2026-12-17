@@ -379,19 +379,26 @@ export class ProcessHubspotCreateQuotation {
         ? (Array.isArray(quotationPayload.to_Item) ? quotationPayload.to_Item : []).map((item) => ({
           ItemCode: item.Material ?? null,
           Quantity: item.RequestedQuantity ?? null,
-          // El precio unitario no se manda en el payload de S/4 (SAP lo resuelve con sus propias
-          // condiciones de pricing vía to_PricingElement), así que null acá es correcto -- no es
-          // un dato que se perdió en la proyección.
-          UnitPrice: null,
+          // The unit price only travels as the price condition (to_PricingElement); without it
+          // SAP resolves the price by itself and the stored price stays null (see below).
+          UnitPrice: item.to_PricingElement?.[0]?.ConditionRateValue ?? null,
           WarehouseCode: item.Plant ?? null,
         }))
         : documentLines;
 
-      const linkLines = buildSapDocumentLinkLines({
+      const builtLinkLines = buildSapDocumentLinkLines({
         lineItems,
         documentLines: linkDocumentLines,
         responseLines: quotationResponse?.DocumentLines,
       });
+      // buildSapDocumentLinkLines turns a missing price into 0 (Number(null)). On S/4 a missing
+      // price means "SAP priced it", so the edit flow needs a real null to tell the two apart.
+      const linkLines = context.sapFlavor === SAP_FLAVORS.S4
+        ? builtLinkLines.map((line, index) => ({
+          ...line,
+          unitPrice: linkDocumentLines[index]?.UnitPrice == null ? null : line.unitPrice,
+        }))
+        : builtLinkLines;
 
       await this.sapDocumentLinkRepository.create({
         SapDocumentLink,
@@ -405,6 +412,9 @@ export class ProcessHubspotCreateQuotation {
           sapObject: context.sapFlavor === SAP_FLAVORS.S4 ? 'A_SalesQuotation' : 'Quotations',
           sapDocEntry: quotationResponse?.DocEntry ?? null,
           sapDocNum: quotationResponse?.DocNum ?? null,
+          ...(context.sapFlavor === SAP_FLAVORS.S4
+            ? { sapDocumentNumber: quotationResponse?.DocumentNumber ?? null }
+            : {}),
           // BaseType 23 es de B1: identifica la oferta como documento base de una conversión. En
           // S/4 no significa nada, y guardarlo haría creer que se puede convertir por ese camino.
           sapBaseType: context.sapFlavor === SAP_FLAVORS.S4 ? null : 23,

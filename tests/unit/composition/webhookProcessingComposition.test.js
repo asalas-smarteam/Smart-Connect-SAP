@@ -43,6 +43,23 @@ describe('cableado del factory de strategies de payload', () => {
 // sigue verde y en produccion sapAudit vuelve a quedarse sin el trafico. Se verifica por
 // comportamiento (el real intercepta `request`, el no-op devuelve el adapter tal cual), no
 // por identidad de la funcion.
+// Same kind of guard: the update use case defaults to a factory that throws for S/4, so a
+// composition that forgot to inject the real one would only fail in production, on S/4 tenants.
+describe('cableado de la estrategia S/4 en updateQuotation', () => {
+  it('recibe la factory real del trio y los repositorios de configuracion', () => {
+    const useCase = buildProcessHubspotUpdateQuotationUseCase();
+
+    expect(() => useCase.salesDocumentStrategyFactory({
+      sapFlavor: 'B1',
+      sapConfig: {},
+      sapCallRecorder: useCase.createSapCallRecorder(),
+      deps: { quotationAdapter: { createQuotation: () => {} } },
+    })).not.toThrow();
+    expect(typeof useCase.salesDocumentConfigRepository.getSalesDocumentConfig).toBe('function');
+    expect(typeof useCase.warehouseStockConfigRepository.getWarehouseStockConfig).toBe('function');
+  });
+});
+
 describe('cableado del grabador de trafico SAP', () => {
   const useCases = [
     ['createDeal', buildProcessHubspotWebhookEventUseCase],

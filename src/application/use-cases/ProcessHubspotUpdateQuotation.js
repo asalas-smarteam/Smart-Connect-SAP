@@ -4,6 +4,12 @@ import {
   mapHubspotToSapFields,
   pickMappedHeaderFields,
 } from '#domain/orders/order-builder.service.js';
+import {
+  assertS4QuotationIsEditable,
+  buildS4LinkLinesFromQuotation,
+  planS4QuotationLineChanges,
+} from '#domain/orders/s4-quotation-line-diff.service.js';
+import { SAP_FLAVORS } from '#domain/sap/sap-flavor.constants.js';
 import { PermanentWebhookError } from '#shared/errors/index.js';
 import { createNoopSapCallRecorder } from '../services/sap-call-audit.service.js';
 import { resolveEventPayload } from '../services/webhook-payload.service.js';
@@ -81,11 +87,40 @@ function buildLinkLinesFromSap(sapLines, lineItems) {
   });
 }
 
+// The S/4 quotation number may be alphanumeric, so the link keeps it as text in
+// `sapDocumentNumber`; links created before that field only have the numeric `sapDocEntry`.
+function resolveS4QuotationId(link, dealId) {
+  const documentNumber = toNonEmptyString(link?.sapDocumentNumber);
+  if (documentNumber) {
+    return documentNumber;
+  }
+
+  const entry = toNonEmptyString(link?.sapDocEntry);
+  if (entry !== null && Number.isFinite(Number(entry))) {
+    return entry;
+  }
+
+  throw new PermanentWebhookError(
+    `The SAP document link of deal ${dealId} has no quotation number (legacy link): backfill its sapDocumentNumber field to update the S/4 quotation`
+  );
+}
+
+// The S/4 edit path needs the strategy trio built by the composition (the S/4 adapter lives in
+// infrastructure). B1 never calls the factory, so a tenant without S/4 does not need it.
+function createDefaultSalesDocumentStrategyFactory() {
+  throw new Error(
+    'ProcessHubspotUpdateQuotation cannot build the S/4 strategy by default: inject createSalesDocumentStrategy from the composition (webhook-processing.composition.js)'
+  );
+}
+
 export class ProcessHubspotUpdateQuotation {
   constructor({
     runtimeRepository,
     sapQuotationAdapter,
     sapDocumentLinkRepository,
+    salesDocumentStrategyFactory = createDefaultSalesDocumentStrategyFactory,
+    salesDocumentConfigRepository = { getSalesDocumentConfig: async () => ({ priceConditionType: null }) },
+    warehouseStockConfigRepository = { getWarehouseStockConfig: async () => ({ rawFields: null }) },
     buildWebhookSyncErrorEntry,
     buildErrorResponseSnapshot,
     buildWebhookSapAudit,
@@ -96,6 +131,9 @@ export class ProcessHubspotUpdateQuotation {
     this.runtimeRepository = runtimeRepository;
     this.sapQuotationAdapter = sapQuotationAdapter;
     this.sapDocumentLinkRepository = sapDocumentLinkRepository;
+    this.salesDocumentStrategyFactory = salesDocumentStrategyFactory;
+    this.salesDocumentConfigRepository = salesDocumentConfigRepository;
+    this.warehouseStockConfigRepository = warehouseStockConfigRepository;
     this.buildWebhookSyncErrorEntry = buildWebhookSyncErrorEntry;
     this.buildErrorResponseSnapshot = buildErrorResponseSnapshot;
     this.buildWebhookSapAudit = buildWebhookSapAudit;
@@ -127,10 +165,25 @@ export class ProcessHubspotUpdateQuotation {
         documentType: 'quotation',
       });
 
-      if (!link?.sapDocEntry && link?.sapDocEntry !== 0) {
+      const isS4 = context.sapFlavor === SAP_FLAVORS.S4;
+      // S/4 resolves its (possibly alphanumeric) number inside updateS4Quotation.
+      if (isS4 ? !link : (!link?.sapDocEntry && link?.sapDocEntry !== 0)) {
         throw new PermanentWebhookError(
           `No SAP quotation found for deal ${dealId} to update`
         );
+      }
+
+      if (context.sapFlavor === SAP_FLAVORS.S4) {
+        return await this.updateS4Quotation({
+          context,
+          link,
+          lineItems,
+          dealId,
+          tenantModels,
+          SapDocumentLink,
+          sapCallRecorder,
+          auditTrail,
+        });
       }
 
       // La respuesta de este GET SI se usa (antes se descartaba y solo servia para comprobar que
@@ -272,6 +325,152 @@ export class ProcessHubspotUpdateQuotation {
 
       throw error;
     }
+  }
+
+  // S/4 edit: lines only (header fields are not edited yet). Writes go updates -> additions ->
+  // removals so a failure midway never leaves the quotation with fewer lines than before. Item
+  // calls need no ETag (items declare no concurrency property); SAP itself rejects an item
+  // that became non-editable between the read and the write.
+  async updateS4Quotation({
+    context,
+    link,
+    lineItems,
+    dealId,
+    tenantModels,
+    SapDocumentLink,
+    sapCallRecorder,
+    auditTrail,
+  }) {
+    const { mappings, sapConfig } = context;
+    const { salesDocumentAdapter } = this.salesDocumentStrategyFactory({
+      sapFlavor: context.sapFlavor,
+      sapConfig,
+      sapCallRecorder,
+      deps: {
+        runtimeRepository: this.runtimeRepository,
+        salesDocumentConfigRepository: this.salesDocumentConfigRepository,
+        logger: this.logger,
+      },
+    });
+    const quotationId = resolveS4QuotationId(link, dealId);
+
+    const salesDocumentConfig = await this.salesDocumentConfigRepository
+      .getSalesDocumentConfig({ tenantModels });
+    const { rawFields: warehouseFields } = await this.warehouseStockConfigRepository
+      .getWarehouseStockConfig({ tenantModels });
+    const priceConditionType = salesDocumentConfig?.priceConditionType ?? null;
+
+    const current = await salesDocumentAdapter.getQuotation({ quotationId });
+
+    const changes = planS4QuotationLineChanges({
+      linkLines: link.lines,
+      sapItems: current.items,
+      lineItems,
+      itemContext: {
+        productMappings: mappings.productMappings,
+        lineMappings: mappings.productOrdersQuotationsMappings,
+        warehouseFields: Array.isArray(warehouseFields) ? warehouseFields : [],
+        priceConditionType,
+        transactionCurrency: current.header.currency,
+        logger: this.logger,
+      },
+    });
+    assertS4QuotationIsEditable({
+      quotationId,
+      header: current.header,
+      items: current.items,
+      changes,
+    });
+
+    auditTrail.payload_SAP.quotation = {
+      updates: changes.updates,
+      additions: changes.additions.map(({ lineNum, item }) => ({ lineNum, item })),
+      removals: changes.removals,
+    };
+
+    const appliedAdditions = [];
+    const refreshLink = async (previousItems) => {
+      const fresh = previousItems ?? (await salesDocumentAdapter.getQuotation({ quotationId })).items;
+      await this.sapDocumentLinkRepository.updateLines({
+        SapDocumentLink,
+        id: link._id,
+        lines: buildS4LinkLinesFromQuotation({
+          items: fresh,
+          previousLines: link.lines,
+          additions: appliedAdditions,
+          lineItems,
+          priceConditionType,
+        }),
+      });
+    };
+
+    try {
+      for (const update of changes.updates) {
+        if (update.quantity !== undefined) {
+          // eslint-disable-next-line no-await-in-loop
+          await salesDocumentAdapter.patchQuotationItem({
+            quotationId,
+            lineNum: update.lineNum,
+            quantity: update.quantity,
+          });
+        }
+        if (update.price !== undefined) {
+          // eslint-disable-next-line no-await-in-loop
+          await salesDocumentAdapter.patchQuotationItemPricing({
+            quotationId,
+            lineNum: update.lineNum,
+            step: update.pricing.step,
+            counter: update.pricing.counter,
+            rate: update.price,
+          });
+        }
+      }
+
+      for (const addition of changes.additions) {
+        // eslint-disable-next-line no-await-in-loop
+        await salesDocumentAdapter.createQuotationItem({ quotationId, item: addition.item });
+        appliedAdditions.push(addition);
+      }
+
+      for (const lineNum of changes.removals) {
+        // eslint-disable-next-line no-await-in-loop
+        await salesDocumentAdapter.deleteQuotationItem({ quotationId, lineNum });
+      }
+    } catch (error) {
+      // Items already created exist in SAP without a mapping; record them so a retry does not
+      // add them a second time. Best effort: the original error is what gets reported.
+      if (appliedAdditions.length > 0) {
+        try {
+          await refreshLink();
+        } catch (refreshError) {
+          this.logger.warn?.({
+            msg: 'Could not refresh the link lines after a partial S/4 quotation update',
+            dealId,
+            error: refreshError?.message,
+          });
+        }
+      }
+      throw error;
+    }
+
+    auditTrail.response_SAP.quotation = {
+      updated: true,
+      updates: changes.updates.length,
+      additions: changes.additions.length,
+      removals: changes.removals.length,
+    };
+
+    const hasWrites = changes.updates.length + changes.additions.length + changes.removals.length > 0;
+    await refreshLink(hasWrites ? undefined : current.items);
+
+    return {
+      cardCode: link.cardCode,
+      docEntry: link.sapDocEntry,
+      docNum: link.sapDocNum,
+      documentNumber: quotationId,
+      dealId,
+      sapAudit: this.buildWebhookSapAudit(auditTrail),
+    };
   }
 }
 

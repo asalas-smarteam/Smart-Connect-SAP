@@ -49,6 +49,9 @@ export const sapDocumentLinkSchema = new Schema(
     sapObject: { type: String, default: null },
     sapDocEntry: { type: Number, default: null },
     sapDocNum: { type: Number, default: null },
+    // S/4 quotation number as text: it can be alphanumeric (e.g. a prefixed number range), which
+    // sapDocEntry/sapDocNum cannot hold. Links created before this field need it backfilled.
+    sapDocumentNumber: { type: String, default: null },
     sapBaseType: { type: Number, default: null },
     status: { type: String, default: 'created' },
     lines: { type: [sapDocumentLinkLineSchema], default: [] },

@@ -1,6 +1,11 @@
 import { normalizeNumber, toNonEmptyString } from '#shared/utils/string.utils.js';
 
-const SALES_QUOTATION_PATH = '/API_SALES_QUOTATION_SRV/A_SalesQuotation';
+const SALES_QUOTATION_SERVICE_PATH = '/API_SALES_QUOTATION_SRV';
+const SALES_QUOTATION_PATH = `${SALES_QUOTATION_SERVICE_PATH}/A_SalesQuotation`;
+const GET_QUOTATION_EXPAND = 'to_Item,to_Item/to_PricingElement';
+// Creation payloads number the items '000010', '000020', ...; reads return '10', '20'. Keys sent to
+// SAP always use the padded form (one helper below), comparisons use the numeric form.
+const ITEM_KEY_LENGTH = 6;
 
 // OData v2 devuelve las colecciones como `{ results: [...] }`. S4GatewayTransport ya
 // desenvuelve lo que puede (odataV2Normalizer), pero una navegación anidada en la respuesta
@@ -52,6 +57,79 @@ export function normalizeS4QuotationResponse(raw) {
   };
 }
 
+// OData v2 string literal: single quotes doubled, the rest percent-encoded for the URL path.
+export function quoteODataString(value) {
+  return `'${encodeURIComponent(String(value).replace(/'/g, "''"))}'`;
+}
+
+function assertQuotationId(quotationId) {
+  const id = toNonEmptyString(quotationId);
+  if (!id) {
+    throw new Error('quotation id is required');
+  }
+  return id;
+}
+
+function padItemNumber(lineNum) {
+  const numeric = parseFiniteNumberOrNull(lineNum);
+  if (numeric === null) {
+    throw new Error(`invalid quotation item number: ${lineNum}`);
+  }
+  return String(numeric).padStart(ITEM_KEY_LENGTH, '0');
+}
+
+function buildItemKeyFields(quotationId, lineNum) {
+  return `SalesQuotation=${quoteODataString(assertQuotationId(quotationId))},SalesQuotationItem=${quoteODataString(padItemNumber(lineNum))}`;
+}
+
+export function buildQuotationItemKey(quotationId, lineNum) {
+  return `A_SalesQuotationItem(${buildItemKeyFields(quotationId, lineNum)})`;
+}
+
+// Step and counter are echoed exactly as the GET returned them: they come from SAP, so guessing a
+// padding here could only make a valid key invalid.
+export function buildQuotationItemPricingKey(quotationId, lineNum, { step, counter }) {
+  return `A_SalesQuotationItemPrcgElmnt(${buildItemKeyFields(quotationId, lineNum)},PricingProcedureStep=${quoteODataString(step)},PricingProcedureCounter=${quoteODataString(counter)})`;
+}
+
+function normalizePricingElement(element) {
+  return {
+    conditionType: toNonEmptyString(element?.ConditionType),
+    rate: parseFiniteNumberOrNull(element?.ConditionRateValue),
+    currency: toNonEmptyString(element?.ConditionCurrency),
+    step: toNonEmptyString(element?.PricingProcedureStep),
+    counter: toNonEmptyString(element?.PricingProcedureCounter),
+  };
+}
+
+function normalizeItem(item) {
+  return {
+    lineNum: parseFiniteNumberOrNull(item?.SalesQuotationItem),
+    material: toNonEmptyString(item?.Material),
+    plant: toNonEmptyString(item?.Plant),
+    quantity: parseFiniteNumberOrNull(item?.RequestedQuantity),
+    status: toNonEmptyString(item?.SDProcessStatus),
+    rejectionReason: toNonEmptyString(item?.SalesDocumentRjcnReason),
+    pricing: readCollection(item?.to_PricingElement).map(normalizePricingElement),
+  };
+}
+
+// The transport strips OData __metadata, so the weak ETag (derived from the header
+// LastChangeDateTime, the only concurrency-controlled property of the service) is not available
+// here; `lastChangeDateTime` is returned instead. Phase 1 only touches items, which declare no
+// concurrency property. A header edit must extend the transport to surface the ETag response header.
+export function normalizeS4QuotationDetails(raw) {
+  return {
+    header: {
+      id: toNonEmptyString(raw?.SalesQuotation),
+      overallStatus: toNonEmptyString(raw?.OverallSDProcessStatus),
+      currency: toNonEmptyString(raw?.TransactionCurrency),
+      lastChangeDateTime: toNonEmptyString(raw?.LastChangeDateTime),
+    },
+    items: readCollection(raw?.to_Item).map(normalizeItem),
+  };
+}
+
 export class S4SalesDocumentAdapter {
   constructor({ transport }) {
     if (!transport) {
@@ -70,6 +148,54 @@ export class S4SalesDocumentAdapter {
     });
 
     return normalizeS4QuotationResponse(created);
+  }
+
+  async getQuotation({ quotationId }) {
+    const raw = await this.transport.request({
+      method: 'get',
+      path: `${SALES_QUOTATION_PATH}(${quoteODataString(assertQuotationId(quotationId))})`,
+      query: { $expand: GET_QUOTATION_EXPAND },
+    });
+
+    return normalizeS4QuotationDetails(raw);
+  }
+
+  async patchQuotationItem({ quotationId, lineNum, quantity }) {
+    return this.transport.request({
+      method: 'patch',
+      path: `${SALES_QUOTATION_SERVICE_PATH}/${buildQuotationItemKey(quotationId, lineNum)}`,
+      body: { RequestedQuantity: String(quantity) },
+    });
+  }
+
+  // A_SalesQuotationItemPrcgElmnt is not creatable: a price change always patches the element the
+  // item already has (identified by the step/counter the GET returned).
+  async patchQuotationItemPricing({ quotationId, lineNum, step, counter, rate }) {
+    return this.transport.request({
+      method: 'patch',
+      path: `${SALES_QUOTATION_SERVICE_PATH}/${buildQuotationItemPricingKey(quotationId, lineNum, { step, counter })}`,
+      body: { ConditionRateValue: String(rate) },
+    });
+  }
+
+  // The item body must carry the document key: the service answers 400 "Falta ID de documento de
+  // ventas" when only the navigation URL names the quotation (verified against a non-production
+  // system).
+  async createQuotationItem({ quotationId, item }) {
+    const id = assertQuotationId(quotationId);
+
+    return this.transport.request({
+      method: 'post',
+      path: `${SALES_QUOTATION_PATH}(${quoteODataString(id)})/to_Item`,
+      body: { SalesQuotation: id, ...item },
+    });
+  }
+
+  async deleteQuotationItem({ quotationId, lineNum }) {
+    return this.transport.request({
+      method: 'delete',
+      path: `${SALES_QUOTATION_SERVICE_PATH}/${buildQuotationItemKey(quotationId, lineNum)}`,
+    });
   }
 }
 

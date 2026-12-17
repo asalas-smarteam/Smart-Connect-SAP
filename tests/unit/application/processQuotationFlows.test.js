@@ -1667,6 +1667,118 @@ describe('ProcessHubspotCreateQuotation con sapFlavor S4', () => {
     }));
   });
 
+  // The edit flow later matches HubSpot line items to SAP items through link.lines, so the
+  // creation must persist the id, the numeric item number and the price sent as the price condition.
+  it('stores the line mapping (id, item number, sku, quantity, price) in the link', async () => {
+    const create = jest.fn().mockResolvedValue({});
+    const event = {
+      ...baseEvent,
+      payload: {
+        ...baseEvent.payload,
+        line_items: [
+          { hubspot_id: 'li-1', hs_sku: 'A01', quantity: '2', price: '10' },
+          { hubspot_id: 'li-2', hs_sku: 'A02', quantity: '1', price: '5.5' },
+        ],
+      },
+    };
+
+    const useCase = new ProcessHubspotCreateQuotation({
+      runtimeRepository: buildRuntimeRepository(buildContext({ sapFlavor: 'S4' })),
+      sapOrderAdapter: {},
+      sapQuotationAdapter: {},
+      hubspotWebhookAdapter: { updateAfterSap: jest.fn().mockResolvedValue({}) },
+      webhookReferenceRepository: { persistReferences: jest.fn() },
+      sapDocumentLinkRepository: { findByDeal: jest.fn().mockResolvedValue(null), create },
+      salesDocumentConfigRepository: { getSalesDocumentConfig: async () => S4_SALES_DOCUMENT_CONFIG },
+      salesDocumentStrategyFactory: () => ({
+        documentBusinessPartnerResolver: {
+          findOrCreateForDocument: jest.fn().mockResolvedValue({
+            cardCode: '100053',
+            businessPartnerResult: { created: false },
+            contactEmployeeResult: { created: false, internalCodes: [] },
+            contactEmployeeFailures: [],
+            hubspotToken: 't',
+            dealContactIsContactEmployee: false,
+          }),
+        },
+        salesDocumentBuilder: {
+          buildQuotationPayload: () => ({
+            to_Item: [
+              {
+                SalesQuotationItem: '000010',
+                Material: 'A01',
+                RequestedQuantity: '2',
+                to_PricingElement: [{ ConditionType: 'ZPR0', ConditionRateValue: '10' }],
+              },
+              { SalesQuotationItem: '000020', Material: 'A02', RequestedQuantity: '1' },
+            ],
+          }),
+        },
+        salesDocumentAdapter: {
+          createQuotation: jest.fn().mockResolvedValue({
+            DocEntry: 20000123,
+            DocNum: 20000123,
+            DocumentLines: [{ LineNum: 10 }, { LineNum: 20 }],
+          }),
+        },
+      }),
+      buildWebhookSyncErrorEntry: jest.fn(),
+      buildErrorResponseSnapshot: jest.fn(),
+      buildWebhookSapAudit: jest.fn().mockReturnValue({}),
+      logger: { warn: jest.fn(), info: jest.fn() },
+    });
+
+    await useCase.execute({ event, tenantModels });
+
+    const { lines } = create.mock.calls[0][0].link;
+    expect(lines).toEqual([
+      expect.objectContaining({ hubspotLineItemId: 'li-1', sapLineNum: 10, sku: 'A01', quantity: 2, unitPrice: 10 }),
+      expect.objectContaining({ hubspotLineItemId: 'li-2', sapLineNum: 20, sku: 'A02', quantity: 1, unitPrice: null }),
+    ]);
+  });
+
+  it('stores an alphanumeric quotation number in sapDocumentNumber (DocEntry stays null)', async () => {
+    const create = jest.fn().mockResolvedValue({});
+    const useCase = new ProcessHubspotCreateQuotation({
+      runtimeRepository: buildRuntimeRepository(buildContext({ sapFlavor: 'S4' })),
+      sapOrderAdapter: {},
+      sapQuotationAdapter: {},
+      hubspotWebhookAdapter: { updateAfterSap: jest.fn().mockResolvedValue({}) },
+      webhookReferenceRepository: { persistReferences: jest.fn() },
+      sapDocumentLinkRepository: { findByDeal: jest.fn().mockResolvedValue(null), create },
+      salesDocumentConfigRepository: { getSalesDocumentConfig: async () => S4_SALES_DOCUMENT_CONFIG },
+      salesDocumentStrategyFactory: () => ({
+        documentBusinessPartnerResolver: {
+          findOrCreateForDocument: jest.fn().mockResolvedValue({
+            cardCode: '100053',
+            businessPartnerResult: { created: false },
+            contactEmployeeResult: { created: false, internalCodes: [] },
+            contactEmployeeFailures: [],
+            hubspotToken: 't',
+            dealContactIsContactEmployee: false,
+          }),
+        },
+        salesDocumentBuilder: { buildQuotationPayload: () => ({ to_Item: [] }) },
+        salesDocumentAdapter: {
+          createQuotation: jest.fn().mockResolvedValue({
+            DocEntry: null,
+            DocNum: null,
+            DocumentNumber: 'TD10007294',
+            DocumentLines: [{ LineNum: 10 }],
+          }),
+        },
+      }),
+      buildWebhookSyncErrorEntry: jest.fn(),
+      buildErrorResponseSnapshot: jest.fn(),
+      buildWebhookSapAudit: jest.fn().mockReturnValue({}),
+      logger: { warn: jest.fn(), info: jest.fn() },
+    });
+
+    await useCase.execute({ event: baseEvent, tenantModels });
+
+    expect(create.mock.calls[0][0].link).toMatchObject({ sapDocEntry: null, sapDocumentNumber: 'TD10007294' });
+  });
+
   describe('contact-only deal (person business partner)', () => {
     async function runS4Quotation({ event, resolverResult }) {
       const updateAfterSap = jest.fn().mockResolvedValue({});
@@ -2036,5 +2148,223 @@ describe('trio por defecto de ProcessHubspotCreateQuotation', () => {
 
     expect(result.docEntry).toBe(55);
     expect(result.docNum).toBe(900);
+  });
+});
+
+describe('ProcessHubspotUpdateQuotation con sapFlavor S4', () => {
+  const s4UpdateEvent = (lineItems) => ({
+    _id: 'event-s4',
+    eventType: 'updateQuotation',
+    payload: {
+      portalId: '50564010',
+      deal: { hs_object_id: '59680314911' },
+      line_items: lineItems,
+    },
+  });
+
+  const openItem = (lineNum, material, quantity, rate) => ({
+    lineNum,
+    material,
+    plant: null,
+    quantity,
+    status: 'A',
+    rejectionReason: null,
+    pricing: [{ conditionType: 'ZPR0', rate, currency: 'USD', step: '11', counter: '1' }],
+  });
+
+  function buildS4Deps({ itemsBefore, itemsAfter, header = { overallStatus: 'A', currency: 'USD' } } = {}) {
+    const salesDocumentAdapter = {
+      getQuotation: jest.fn()
+        .mockResolvedValueOnce({ header, items: itemsBefore ?? [openItem(10, 'A01', 1, 10), openItem(20, 'A02', 1, 10)] })
+        .mockResolvedValue({ header, items: itemsAfter ?? [openItem(10, 'A01', 2, 10), openItem(20, 'A02', 1, 10)] }),
+      patchQuotationItem: jest.fn().mockResolvedValue({}),
+      patchQuotationItemPricing: jest.fn().mockResolvedValue({}),
+      createQuotationItem: jest.fn().mockResolvedValue({}),
+      deleteQuotationItem: jest.fn().mockResolvedValue({}),
+    };
+    const salesDocumentStrategyFactory = jest.fn().mockReturnValue({ salesDocumentAdapter });
+    const sapQuotationAdapter = { getQuotation: jest.fn(), updateQuotation: jest.fn() };
+    const sapDocumentLinkRepository = {
+      findByDeal: jest.fn().mockResolvedValue({
+        _id: 'link-1',
+        cardCode: '100053',
+        sapDocEntry: 20000123,
+        sapDocNum: 20000123,
+        lines: [
+          { hubspotLineItemId: 'li-1', sapLineNum: 10, sku: 'A01', quantity: 1, unitPrice: 10 },
+          { hubspotLineItemId: 'li-2', sapLineNum: 20, sku: 'A02', quantity: 1, unitPrice: 10 },
+        ],
+      }),
+      updateLines: jest.fn(),
+    };
+    const useCase = new ProcessHubspotUpdateQuotation({
+      runtimeRepository: buildRuntimeRepository(buildContext({ sapFlavor: 'S4' })),
+      sapQuotationAdapter,
+      sapDocumentLinkRepository,
+      salesDocumentStrategyFactory,
+      salesDocumentConfigRepository: {
+        getSalesDocumentConfig: async () => ({ ...S4_SALES_DOCUMENT_CONFIG, priceConditionType: 'ZPR0' }),
+      },
+      warehouseStockConfigRepository: { getWarehouseStockConfig: async () => ({ rawFields: null }) },
+      ...noopSyncError,
+      logger: { info: jest.fn(), warn: jest.fn() },
+    });
+    return { useCase, salesDocumentAdapter, salesDocumentStrategyFactory, sapQuotationAdapter, sapDocumentLinkRepository };
+  }
+
+  const sameLines = [
+    { hubspot_id: 'li-1', hs_sku: 'A01', quantity: '2', price: '10' },
+    { hubspot_id: 'li-2', hs_sku: 'A02', quantity: '1', price: '10' },
+  ];
+
+  it('goes through the S/4 strategy and never touches the B1 adapter', async () => {
+    const deps = buildS4Deps();
+
+    const result = await deps.useCase.execute({ event: s4UpdateEvent(sameLines), tenantModels });
+
+    expect(deps.salesDocumentStrategyFactory).toHaveBeenCalledWith(expect.objectContaining({ sapFlavor: 'S4' }));
+    expect(deps.sapQuotationAdapter.getQuotation).not.toHaveBeenCalled();
+    expect(deps.sapQuotationAdapter.updateQuotation).not.toHaveBeenCalled();
+    expect(deps.salesDocumentAdapter.getQuotation).toHaveBeenCalledWith({ quotationId: '20000123' });
+    expect(result).toMatchObject({ docEntry: 20000123, docNum: 20000123, dealId: '59680314911' });
+  });
+
+  it('applies updates, additions and removals in that order, then re-reads and rewrites the link', async () => {
+    const deps = buildS4Deps({
+      itemsAfter: [openItem(10, 'A01', 2, 17.5), openItem(30, 'A03', 1, 4)],
+    });
+    const calls = [];
+    for (const name of ['patchQuotationItem', 'patchQuotationItemPricing', 'createQuotationItem', 'deleteQuotationItem']) {
+      deps.salesDocumentAdapter[name].mockImplementation(async (args) => { calls.push([name, args]); });
+    }
+
+    await deps.useCase.execute({
+      event: s4UpdateEvent([
+        { hubspot_id: 'li-1', hs_sku: 'A01', quantity: '2', price: '17.5' },
+        { hubspot_id: 'li-3', hs_sku: 'A03', quantity: '1', price: '4' },
+      ]),
+      tenantModels,
+    });
+
+    expect(calls.map(([name]) => name)).toEqual([
+      'patchQuotationItem', 'patchQuotationItemPricing', 'createQuotationItem', 'deleteQuotationItem',
+    ]);
+    expect(calls[0][1]).toEqual({ quotationId: '20000123', lineNum: 10, quantity: 2 });
+    expect(calls[1][1]).toEqual({ quotationId: '20000123', lineNum: 10, step: '11', counter: '1', rate: 17.5 });
+    expect(calls[2][1].item).toMatchObject({ SalesQuotationItem: '000030', Material: 'A03', RequestedQuantity: '1' });
+    expect(calls[3][1]).toEqual({ quotationId: '20000123', lineNum: 20 });
+
+    expect(deps.salesDocumentAdapter.getQuotation).toHaveBeenCalledTimes(2);
+    expect(deps.sapDocumentLinkRepository.updateLines).toHaveBeenCalledWith({
+      SapDocumentLink: tenantModels.SapDocumentLink,
+      id: 'link-1',
+      lines: [
+        expect.objectContaining({ hubspotLineItemId: 'li-1', sapLineNum: 10, quantity: 2, unitPrice: 17.5 }),
+        expect.objectContaining({ hubspotLineItemId: 'li-3', sapLineNum: 30, quantity: 1, unitPrice: 4 }),
+      ],
+    });
+  });
+
+  it('writes nothing and skips the second read when nothing changed', async () => {
+    const deps = buildS4Deps({ itemsBefore: [openItem(10, 'A01', 2, 10), openItem(20, 'A02', 1, 10)] });
+
+    await deps.useCase.execute({ event: s4UpdateEvent(sameLines), tenantModels });
+
+    for (const name of ['patchQuotationItem', 'patchQuotationItemPricing', 'createQuotationItem', 'deleteQuotationItem']) {
+      expect(deps.salesDocumentAdapter[name]).not.toHaveBeenCalled();
+    }
+    expect(deps.salesDocumentAdapter.getQuotation).toHaveBeenCalledTimes(1);
+    expect(deps.sapDocumentLinkRepository.updateLines).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects a quotation that is no longer editable and performs no writes', async () => {
+    const deps = buildS4Deps({ header: { overallStatus: 'C', currency: 'USD' } });
+
+    await expect(deps.useCase.execute({ event: s4UpdateEvent(sameLines), tenantModels }))
+      .rejects.toMatchObject({ name: 'PermanentWebhookError', message: expect.stringMatching(/not editable/) });
+
+    for (const name of ['patchQuotationItem', 'patchQuotationItemPricing', 'createQuotationItem', 'deleteQuotationItem']) {
+      expect(deps.salesDocumentAdapter[name]).not.toHaveBeenCalled();
+    }
+    expect(deps.sapDocumentLinkRepository.updateLines).not.toHaveBeenCalled();
+  });
+
+  it('keeps the audit entry on a failure and still records the additions already made', async () => {
+    const deps = buildS4Deps({ itemsAfter: [openItem(10, 'A01', 1, 10), openItem(20, 'A02', 1, 10), openItem(30, 'A03', 1, 4)] });
+    deps.salesDocumentAdapter.deleteQuotationItem.mockRejectedValue(new Error('SAP says no'));
+
+    await expect(deps.useCase.execute({
+      event: s4UpdateEvent([
+        { hubspot_id: 'li-1', hs_sku: 'A01', quantity: '1', price: '10' },
+        { hubspot_id: 'li-3', hs_sku: 'A03', quantity: '1', price: '4' },
+      ]),
+      tenantModels,
+    })).rejects.toMatchObject({ message: 'SAP says no', sapAudit: expect.anything() });
+
+    expect(deps.sapDocumentLinkRepository.updateLines).toHaveBeenCalledWith(expect.objectContaining({
+      lines: expect.arrayContaining([expect.objectContaining({ hubspotLineItemId: 'li-3', sapLineNum: 30 })]),
+    }));
+  });
+
+  it('edits a quotation known only by its alphanumeric sapDocumentNumber', async () => {
+    const deps = buildS4Deps();
+    deps.sapDocumentLinkRepository.findByDeal.mockResolvedValue({
+      _id: 'link-1',
+      cardCode: '100053',
+      sapDocEntry: null,
+      sapDocNum: null,
+      sapDocumentNumber: 'TD10007294',
+      lines: [{ hubspotLineItemId: 'li-1', sapLineNum: 10 }, { hubspotLineItemId: 'li-2', sapLineNum: 20 }],
+    });
+
+    const result = await deps.useCase.execute({ event: s4UpdateEvent(sameLines), tenantModels });
+
+    expect(deps.salesDocumentAdapter.getQuotation).toHaveBeenCalledWith({ quotationId: 'TD10007294' });
+    expect(deps.salesDocumentAdapter.patchQuotationItem).toHaveBeenCalledWith(
+      expect.objectContaining({ quotationId: 'TD10007294' })
+    );
+    expect(result).toMatchObject({ dealId: '59680314911', documentNumber: 'TD10007294' });
+  });
+
+  it('prefers sapDocumentNumber over the numeric DocEntry', async () => {
+    const deps = buildS4Deps();
+    const link = await deps.sapDocumentLinkRepository.findByDeal();
+    deps.sapDocumentLinkRepository.findByDeal.mockResolvedValue({ ...link, sapDocumentNumber: 'TD1' });
+
+    await deps.useCase.execute({ event: s4UpdateEvent(sameLines), tenantModels });
+
+    expect(deps.salesDocumentAdapter.getQuotation).toHaveBeenCalledWith({ quotationId: 'TD1' });
+  });
+
+  it('falls back to the numeric DocEntry for legacy links', async () => {
+    const deps = buildS4Deps();
+
+    await deps.useCase.execute({ event: s4UpdateEvent(sameLines), tenantModels });
+
+    expect(deps.salesDocumentAdapter.getQuotation).toHaveBeenCalledWith({ quotationId: '20000123' });
+  });
+
+  it('fails clearly when the link has no S/4 quotation number (legacy link)', async () => {
+    const deps = buildS4Deps();
+    deps.sapDocumentLinkRepository.findByDeal.mockResolvedValue({ _id: 'link-1', sapDocEntry: null });
+
+    await expect(deps.useCase.execute({ event: s4UpdateEvent(sameLines), tenantModels }))
+      .rejects.toMatchObject({
+        name: 'PermanentWebhookError',
+        message: expect.stringMatching(/sapDocumentNumber/),
+      });
+  });
+
+  it('refuses to build the S/4 strategy when the composition did not inject it', async () => {
+    const useCase = new ProcessHubspotUpdateQuotation({
+      runtimeRepository: buildRuntimeRepository(buildContext({ sapFlavor: 'S4' })),
+      sapQuotationAdapter: {},
+      sapDocumentLinkRepository: { findByDeal: jest.fn().mockResolvedValue({ sapDocEntry: 1 }) },
+      ...noopSyncError,
+      logger: { warn: jest.fn() },
+    });
+
+    await expect(useCase.execute({ event: s4UpdateEvent(sameLines), tenantModels }))
+      .rejects.toThrow(/inject createSalesDocumentStrategy/);
   });
 });
