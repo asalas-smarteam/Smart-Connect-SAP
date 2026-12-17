@@ -118,8 +118,12 @@ export function resolveS4Plant({ lineItem, warehouseFields = [], logger = null }
   return parsed.plant;
 }
 
-function buildItems({
-  lineItems,
+// One quotation item from one HubSpot line item. Shared by the creation payload and by the edit
+// flow (new lines added to an existing quotation), so both numbers and prices are built the same
+// way. `lineNum` is the numeric item number (10, 20, ...); it is padded to the six digits S/4 expects.
+export function buildS4QuotationItem({
+  lineItem,
+  lineNum,
   productMappings,
   lineMappings,
   warehouseFields,
@@ -127,54 +131,56 @@ function buildItems({
   transactionCurrency,
   logger,
 }) {
-  const items = [];
+  const mappedProduct = mapHubspotToSapFields(lineItem, productMappings, { logger });
+  const material = toNonEmptyString(mappedProduct?.ItemCode || lineItem?.hs_sku);
+  const quantity = normalizeNumber(mappedProduct?.Quantity ?? lineItem?.quantity, 1);
 
-  for (const [index, lineItem] of (Array.isArray(lineItems) ? lineItems : []).entries()) {
-    const mappedProduct = mapHubspotToSapFields(lineItem, productMappings, { logger });
-    const material = toNonEmptyString(mappedProduct?.ItemCode || lineItem?.hs_sku);
-    const quantity = normalizeNumber(mappedProduct?.Quantity ?? lineItem?.quantity, 1);
-
-    if (!material) {
-      throw new PermanentWebhookError('Material/hs_sku es requerido en el mapeo de line_items');
-    }
-
-    if (!Number.isFinite(quantity) || quantity <= 0) {
-      throw new PermanentWebhookError(`Cantidad inválida para el material ${material}`);
-    }
-
-    const mappedLine = pickUnreserved(
-      mapHubspotToSapFields(lineItem, lineMappings, { logger }),
-      S4_RESERVED_LINE_FIELDS
-    );
-
-    const item = {
-      ...expandS4ODataKeys(mappedLine, { logger }),
-      SalesQuotationItem: String((index + 1) * 10).padStart(6, '0'),
-      Material: material,
-      // Gateway OData v2 quiere los Edm.Decimal como string; un number se serializa sin
-      // decimales y SAP lo rechaza o lo trunca.
-      RequestedQuantity: String(quantity),
-    };
-
-    const plant = resolveS4Plant({ lineItem, warehouseFields, logger });
-    if (plant) {
-      item.Plant = plant;
-    }
-
-    if (priceConditionType) {
-      const unitPrice = normalizeNumber(lineItem?.hs_effective_unit_price ?? lineItem?.price, null);
-
-      if (Number.isFinite(unitPrice)) {
-        item.to_PricingElement = [{
-          ConditionType: priceConditionType,
-          ConditionRateValue: String(unitPrice),
-          ...(transactionCurrency ? { ConditionCurrency: transactionCurrency } : {}),
-        }];
-      }
-    }
-
-    items.push(item);
+  if (!material) {
+    throw new PermanentWebhookError('Material/hs_sku es requerido en el mapeo de line_items');
   }
+
+  if (!Number.isFinite(quantity) || quantity <= 0) {
+    throw new PermanentWebhookError(`Cantidad inválida para el material ${material}`);
+  }
+
+  const mappedLine = pickUnreserved(
+    mapHubspotToSapFields(lineItem, lineMappings, { logger }),
+    S4_RESERVED_LINE_FIELDS
+  );
+
+  const item = {
+    ...expandS4ODataKeys(mappedLine, { logger }),
+    SalesQuotationItem: String(lineNum).padStart(6, '0'),
+    Material: material,
+    // Gateway OData v2 quiere los Edm.Decimal como string; un number se serializa sin
+    // decimales y SAP lo rechaza o lo trunca.
+    RequestedQuantity: String(quantity),
+  };
+
+  const plant = resolveS4Plant({ lineItem, warehouseFields, logger });
+  if (plant) {
+    item.Plant = plant;
+  }
+
+  if (priceConditionType) {
+    const unitPrice = normalizeNumber(lineItem?.hs_effective_unit_price ?? lineItem?.price, null);
+
+    if (Number.isFinite(unitPrice)) {
+      item.to_PricingElement = [{
+        ConditionType: priceConditionType,
+        ConditionRateValue: String(unitPrice),
+        ...(transactionCurrency ? { ConditionCurrency: transactionCurrency } : {}),
+      }];
+    }
+  }
+
+  return item;
+}
+
+function buildItems({ lineItems, ...itemContext }) {
+  const items = (Array.isArray(lineItems) ? lineItems : []).map((lineItem, index) => (
+    buildS4QuotationItem({ lineItem, lineNum: (index + 1) * 10, ...itemContext })
+  ));
 
   if (!items.length) {
     throw new PermanentWebhookError('Se requiere al menos un line_item para crear la oferta en S/4');
@@ -281,6 +287,7 @@ export function buildS4QuotationPayload({
 
 export default {
   buildS4QuotationPayload,
+  buildS4QuotationItem,
   resolveS4Plant,
   resolveS4HeaderFieldValue,
   resolveS4RequiredHeaderFields,
