@@ -54,6 +54,8 @@ counter-proposal stage. Today that route only works for the B1 flavor.
 - [x] T7 Tests, spec doc, conventional commits, then PR against `main` only when the user asks.
   - Evidence: spec docs/superpowers/specs/2026-12-17-s4-update-quotation.md; full suite run once, see Progress.
 
+- [x] T8 Alphanumeric quotation numbers: `SapDocumentLink.sapDocumentNumber` (String) stored at creation, used first by the S/4 update path (fallback numeric `sapDocEntry`, else a clear error). Evidence: commit 2304aee; 4 new tests RED (4 failed) then 76/76. Links created before this commit need `sapDocumentNumber` backfilled.
+
 ## Acceptance criteria
 
 - With the S/4 flavor, `updateQuotation` changes quantities and prices of existing lines, adds new lines and removes deleted ones, and rewrites the link mapping.

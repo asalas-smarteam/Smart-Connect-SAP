@@ -51,5 +51,7 @@ For S/4, `link.lines` stores per item: `hubspotLineItemId`, `sapLineNum` (numeri
 - Header ETag: the weak ETag derives from the header `LastChangeDateTime`. The transport strips
   `__metadata`, so it is not surfaced; phase 1 only touches items (no concurrency property). The
   header-edit phase must extend the transport to return the ETag response header.
-- The quotation number is read from `link.sapDocEntry` (numeric). An alphanumeric quotation number
-  is not stored there, so such quotations are rejected as "no quotation found".
+- Quotation number: the link stores it as text in `sapDocumentNumber` (set at creation from the
+  adapter's `DocumentNumber`, so alphanumeric numbers work). The update flow uses it first and falls
+  back to a finite numeric `sapDocEntry`; with neither it fails with a `PermanentWebhookError`
+  naming `sapDocumentNumber`. Links created before this field must have it backfilled.
