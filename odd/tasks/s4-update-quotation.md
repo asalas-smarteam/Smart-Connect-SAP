@@ -40,7 +40,13 @@ counter-proposal stage. Today that route only works for the B1 flavor.
   - Item keys come back as `10` (not `000010`); pricing elements carry `PricingProcedureStep`/`PricingProcedureCounter` (e.g. ZPR0 step 11 counter 1) next to system conditions (AZWR, MWST).
   - `A_SalesQuotation` and `A_SalesQuotationItem` declare no `sap:updatable`/`deletable`/`creatable` restriction; `A_SalesQuotationItemPrcgElmnt` and `A_SalesQuotationPrcgElmnt` are `creatable="false"` (a price is edited by PATCHing the existing ZPR0 element, not by creating one).
   - Function imports: only `releaseApprovalRequest`, `rejectApprovalRequest`.
-  - Not verified (needs a write): that item POST/DELETE and the ZPR0 element PATCH are accepted, and which status makes the quotation non-editable. Ask the user before any write to the non-production system.
+  - Write checks (non-production system, one authorized write at a time, 2026-12-17), all on a throwaway test quotation, now restored to its original quantity 1 and ZPR0 0.65:
+    - PATCH of the existing ZPR0 element (step 11, counter 1) is accepted without `If-Match`; the item `NetAmount` and the header `TotalNetAmount` are recalculated.
+    - PATCH of the item `RequestedQuantity` is accepted without `If-Match` and recalculates the amounts.
+    - POST of a new item (with a nested ZPR0 element) to `to_Item` works only when the body also carries `SalesQuotation`; without it the service answers 400 "Falta ID de documento de ventas" (fixed in the adapter, commit f4e2749).
+    - DELETE of an item is accepted and the total returns to its previous value.
+    - Header `LastChangeDateTime` advances on every successful write.
+  - Still not verified: which statuses make a quotation non-editable (only `A` was seen).
 - [x] T2 Persist the S/4 line mapping at creation (`hubspotLineItemId` to `SalesQuotationItem`, unit price) in `SapDocumentLink.lines`.
   - Evidence: commit f696baf; RED: link unitPrice was 0 for an unpriced S/4 line, GREEN after the change; processQuotationFlows suite 65/65.
 - [x] T3 S/4 adapter: `getQuotation` (header, items, pricing elements, ETag) and `updateQuotation` primitives (PATCH with `If-Match`, POST item, DELETE item).
