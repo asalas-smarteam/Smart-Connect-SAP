@@ -87,6 +87,24 @@ function buildLinkLinesFromSap(sapLines, lineItems) {
   });
 }
 
+// The S/4 quotation number may be alphanumeric, so the link keeps it as text in
+// `sapDocumentNumber`; links created before that field only have the numeric `sapDocEntry`.
+function resolveS4QuotationId(link, dealId) {
+  const documentNumber = toNonEmptyString(link?.sapDocumentNumber);
+  if (documentNumber) {
+    return documentNumber;
+  }
+
+  const entry = toNonEmptyString(link?.sapDocEntry);
+  if (entry !== null && Number.isFinite(Number(entry))) {
+    return entry;
+  }
+
+  throw new PermanentWebhookError(
+    `The SAP document link of deal ${dealId} has no quotation number (legacy link): backfill its sapDocumentNumber field to update the S/4 quotation`
+  );
+}
+
 // The S/4 edit path needs the strategy trio built by the composition (the S/4 adapter lives in
 // infrastructure). B1 never calls the factory, so a tenant without S/4 does not need it.
 function createDefaultSalesDocumentStrategyFactory() {
@@ -147,7 +165,9 @@ export class ProcessHubspotUpdateQuotation {
         documentType: 'quotation',
       });
 
-      if (!link?.sapDocEntry && link?.sapDocEntry !== 0) {
+      const isS4 = context.sapFlavor === SAP_FLAVORS.S4;
+      // S/4 resolves its (possibly alphanumeric) number inside updateS4Quotation.
+      if (isS4 ? !link : (!link?.sapDocEntry && link?.sapDocEntry !== 0)) {
         throw new PermanentWebhookError(
           `No SAP quotation found for deal ${dealId} to update`
         );
@@ -332,7 +352,7 @@ export class ProcessHubspotUpdateQuotation {
         logger: this.logger,
       },
     });
-    const quotationId = String(link.sapDocEntry);
+    const quotationId = resolveS4QuotationId(link, dealId);
 
     const salesDocumentConfig = await this.salesDocumentConfigRepository
       .getSalesDocumentConfig({ tenantModels });
@@ -447,6 +467,7 @@ export class ProcessHubspotUpdateQuotation {
       cardCode: link.cardCode,
       docEntry: link.sapDocEntry,
       docNum: link.sapDocNum,
+      documentNumber: quotationId,
       dealId,
       sapAudit: this.buildWebhookSapAudit(auditTrail),
     };

@@ -412,6 +412,9 @@ export class ProcessHubspotCreateQuotation {
           sapObject: context.sapFlavor === SAP_FLAVORS.S4 ? 'A_SalesQuotation' : 'Quotations',
           sapDocEntry: quotationResponse?.DocEntry ?? null,
           sapDocNum: quotationResponse?.DocNum ?? null,
+          ...(context.sapFlavor === SAP_FLAVORS.S4
+            ? { sapDocumentNumber: quotationResponse?.DocumentNumber ?? null }
+            : {}),
           // BaseType 23 es de B1: identifica la oferta como documento base de una conversión. En
           // S/4 no significa nada, y guardarlo haría creer que se puede convertir por ese camino.
           sapBaseType: context.sapFlavor === SAP_FLAVORS.S4 ? null : 23,
