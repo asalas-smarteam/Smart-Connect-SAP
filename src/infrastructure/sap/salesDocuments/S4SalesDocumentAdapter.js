@@ -178,11 +178,16 @@ export class S4SalesDocumentAdapter {
     });
   }
 
+  // The item body must carry the document key: the service answers 400 "Falta ID de documento de
+  // ventas" when only the navigation URL names the quotation (verified against a non-production
+  // system).
   async createQuotationItem({ quotationId, item }) {
+    const id = assertQuotationId(quotationId);
+
     return this.transport.request({
       method: 'post',
-      path: `${SALES_QUOTATION_PATH}(${quoteODataString(assertQuotationId(quotationId))})/to_Item`,
-      body: item,
+      path: `${SALES_QUOTATION_PATH}(${quoteODataString(id)})/to_Item`,
+      body: { SalesQuotation: id, ...item },
     });
   }
 

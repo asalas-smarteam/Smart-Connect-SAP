@@ -139,16 +139,18 @@ describe('S4SalesDocumentAdapter update primitives', () => {
     });
   });
 
-  it('creates an item (with its deep pricing element) under the quotation', async () => {
+  it('creates an item (with its deep pricing element) under the quotation, carrying the document key', async () => {
     const { adapter, request } = buildAdapter({ SalesQuotationItem: '000030' });
     const item = { SalesQuotationItem: '000030', Material: 'A03', to_PricingElement: [{ ConditionType: 'ZPR0' }] };
 
     await adapter.createQuotationItem({ quotationId: QUOTATION_ID, item });
 
+    // The service rejects an item POST whose body lacks the document key ("Falta ID de documento
+    // de ventas"), even though the navigation URL already names the quotation.
     expect(request).toHaveBeenCalledWith({
       method: 'post',
       path: "/API_SALES_QUOTATION_SRV/A_SalesQuotation('20000123')/to_Item",
-      body: item,
+      body: { SalesQuotation: QUOTATION_ID, ...item },
     });
   });
 
