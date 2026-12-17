@@ -141,6 +141,7 @@ export function buildS4SalesDocumentDefaults() {
     division: null,
     salesPersonPartnerFunction: null,
     priceConditionType: null,
+    editableHeaderFields: [],
   };
 }
 
@@ -188,6 +189,9 @@ export class S4SalesDocumentConfigRepository {
         division: toNonEmptyString(raw.division),
         salesPersonPartnerFunction: toNonEmptyString(raw.salesPersonPartnerFunction),
         priceConditionType: toNonEmptyString(raw.priceConditionType),
+        // Reserved for the header-edit phase of the quotation update flow: the SAP header
+        // fields a seller may change after creation. The current flow does not read it.
+        editableHeaderFields: toFieldNameList(raw.editableHeaderFields),
         ...(freightCondition ? { freightCondition } : {}),
       };
     } catch (error) {

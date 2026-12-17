@@ -36,6 +36,7 @@ describe('S4SalesDocumentConfigRepository', () => {
       division: '00',
       salesPersonPartnerFunction: 'VE',
       priceConditionType: null,
+      editableHeaderFields: [],
     });
   });
 
@@ -51,6 +52,25 @@ describe('S4SalesDocumentConfigRepository', () => {
       division: null,
       salesPersonPartnerFunction: null,
       priceConditionType: null,
+      editableHeaderFields: [],
+    });
+  });
+
+  describe('editableHeaderFields', () => {
+    const read = (editableHeaderFields) => repository.getSalesDocumentConfig({
+      tenantModels: buildTenantModels({
+        [S4_SALES_DOCUMENT_CONFIG_KEY]: { value: { quotationType: 'ZPQD', editableHeaderFields } },
+      }),
+    });
+
+    it('keeps the configured names, trimmed, dropping blanks and non-strings', async () => {
+      const config = await read([' IncotermsClassification ', '', '  ', 5, null, 'CustomerPaymentTerms']);
+      expect(config.editableHeaderFields).toEqual(['IncotermsClassification', 'CustomerPaymentTerms']);
+    });
+
+    it('defaults to an empty list when absent or malformed', async () => {
+      expect((await read(undefined)).editableHeaderFields).toEqual([]);
+      expect((await read('IncotermsClassification')).editableHeaderFields).toEqual([]);
     });
   });
 
@@ -237,6 +257,7 @@ describe('S4SalesDocumentConfigRepository', () => {
       division: null,
       salesPersonPartnerFunction: null,
       priceConditionType: null,
+      editableHeaderFields: [],
     });
   });
 
