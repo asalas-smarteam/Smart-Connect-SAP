@@ -1737,6 +1737,74 @@ describe('ProcessHubspotCreateQuotation con sapFlavor S4', () => {
     ]);
   });
 
+  it('numbers the link lines from the items sent when the response carries no items', async () => {
+    const create = jest.fn().mockResolvedValue({});
+    const event = {
+      ...baseEvent,
+      payload: {
+        ...baseEvent.payload,
+        line_items: [
+          { hubspot_id: 'li-1', hs_sku: 'A01', quantity: '2', price: '10' },
+          { hubspot_id: 'li-2', hs_sku: 'A02', quantity: '1', price: '5.5' },
+        ],
+      },
+    };
+
+    const useCase = new ProcessHubspotCreateQuotation({
+      runtimeRepository: buildRuntimeRepository(buildContext({ sapFlavor: 'S4' })),
+      sapOrderAdapter: {},
+      sapQuotationAdapter: {},
+      hubspotWebhookAdapter: { updateAfterSap: jest.fn().mockResolvedValue({}) },
+      webhookReferenceRepository: { persistReferences: jest.fn() },
+      sapDocumentLinkRepository: { findByDeal: jest.fn().mockResolvedValue(null), create },
+      salesDocumentConfigRepository: { getSalesDocumentConfig: async () => S4_SALES_DOCUMENT_CONFIG },
+      salesDocumentStrategyFactory: () => ({
+        documentBusinessPartnerResolver: {
+          findOrCreateForDocument: jest.fn().mockResolvedValue({
+            cardCode: '100053',
+            businessPartnerResult: { created: false },
+            contactEmployeeResult: { created: false, internalCodes: [] },
+            contactEmployeeFailures: [],
+            hubspotToken: 't',
+            dealContactIsContactEmployee: false,
+          }),
+        },
+        salesDocumentBuilder: {
+          buildQuotationPayload: () => ({
+            to_Item: [
+              {
+                SalesQuotationItem: '000010',
+                Material: 'A01',
+                RequestedQuantity: '2',
+                to_PricingElement: [{ ConditionType: 'ZPR0', ConditionRateValue: '10' }],
+              },
+              { SalesQuotationItem: '000020', Material: 'A02', RequestedQuantity: '1' },
+            ],
+          }),
+        },
+        salesDocumentAdapter: {
+          createQuotation: jest.fn().mockResolvedValue({
+            DocEntry: 20000123,
+            DocNum: 20000123,
+            DocumentLines: [],
+          }),
+        },
+      }),
+      buildWebhookSyncErrorEntry: jest.fn(),
+      buildErrorResponseSnapshot: jest.fn(),
+      buildWebhookSapAudit: jest.fn().mockReturnValue({}),
+      logger: { warn: jest.fn(), info: jest.fn() },
+    });
+
+    await useCase.execute({ event, tenantModels });
+
+    const { lines } = create.mock.calls[0][0].link;
+    expect(lines).toEqual([
+      expect.objectContaining({ hubspotLineItemId: 'li-1', sapLineNum: 10, sku: 'A01', quantity: 2, unitPrice: 10 }),
+      expect.objectContaining({ hubspotLineItemId: 'li-2', sapLineNum: 20, sku: 'A02', quantity: 1, unitPrice: null }),
+    ]);
+  });
+
   it('stores an alphanumeric quotation number in sapDocumentNumber (DocEntry stays null)', async () => {
     const create = jest.fn().mockResolvedValue({});
     const useCase = new ProcessHubspotCreateQuotation({

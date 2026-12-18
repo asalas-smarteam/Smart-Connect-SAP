@@ -105,6 +105,12 @@ function createDefaultWarehouseStockConfigRepository() {
   };
 }
 
+function sentItemNumber(item) {
+  const raw = toNonEmptyString(item?.SalesQuotationItem);
+  const number = raw === null ? null : Number(raw);
+  return Number.isFinite(number) ? number : null;
+}
+
 export class ProcessHubspotCreateQuotation {
   constructor({
     runtimeRepository,
@@ -397,6 +403,10 @@ export class ProcessHubspotCreateQuotation {
         ? builtLinkLines.map((line, index) => ({
           ...line,
           unitPrice: linkDocumentLines[index]?.UnitPrice == null ? null : line.unitPrice,
+          // The S/4 create response carries no items, so the fallback above would store the array
+          // index (0, 1, ...) while SAP numbers the items as sent ("000010" -> 10). The edit flow
+          // matches link lines to SAP items by this number.
+          sapLineNum: sentItemNumber(quotationPayload?.to_Item?.[index]) ?? line.sapLineNum,
         }))
         : builtLinkLines;
 
