@@ -22,4 +22,27 @@ export function resolveS4CompanyCode(creationConfig, salesArea, category = 'orga
   return companyCodeOf(channelOverlay) ?? companyCodeOf(orgOverlay) ?? companyCodeOf(defaults) ?? null;
 }
 
-export default { resolveS4CompanyCode };
+function companyScalarsOf(layer) {
+  const scalars = {};
+
+  for (const [field, value] of Object.entries(layer?.CustomerCompany ?? {})) {
+    if (field !== 'CompanyCode' && typeof value === 'string' && toNonEmptyString(value)) {
+      scalars[field] = value;
+    }
+  }
+
+  return scalars;
+}
+
+// Scalar company values (e.g. ReconciliationAccount) the creation config sets for this deal:
+// sales-organization overlay under the distribution channel overlay (the channel wins). The
+// CompanyCode is excluded (resolveS4CompanyCode owns it) and `defaults` are not read: an extension
+// only overrides what an overlay says explicitly. Never throws.
+export function resolveS4CompanyOverlayFields(creationConfig, salesArea) {
+  const orgOverlay = lookupOverlay(creationConfig?.bySalesOrganization, salesArea?.salesOrganization);
+  const channelOverlay = lookupOverlay(creationConfig?.byDistributionChannel, salesArea?.distributionChannel);
+
+  return { ...companyScalarsOf(orgOverlay), ...companyScalarsOf(channelOverlay) };
+}
+
+export default { resolveS4CompanyCode, resolveS4CompanyOverlayFields };

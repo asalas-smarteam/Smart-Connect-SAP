@@ -2059,6 +2059,7 @@ describe('ProcessHubspotCreateQuotation con sapFlavor S4', () => {
           salesOrganization: 'DEAL_ORG',
           distributionChannel: 'CFG_CH',
           division: 'CFG_DIV',
+          currency: null,
         },
       })
     );
@@ -2068,6 +2069,53 @@ describe('ProcessHubspotCreateQuotation con sapFlavor S4', () => {
     // secuencia por invocacion de mock, comparable entre mocks distintos.
     expect(getSalesDocumentConfig.mock.invocationCallOrder[0])
       .toBeLessThan(findOrCreateForDocument.mock.invocationCallOrder[0]);
+  });
+
+  it('passes the deal currency to the customer resolver inside salesArea', async () => {
+    const baseContext = buildContext({ sapFlavor: 'S4' });
+    const context = {
+      ...baseContext,
+      mappings: {
+        ...baseContext.mappings,
+        dealOrdersQuotationsMappings: [{ sourceField: 'TransactionCurrency', targetField: 'deal_currency_code' }],
+      },
+    };
+    const findOrCreateForDocument = jest.fn().mockResolvedValue({
+      cardCode: '100053',
+      businessPartnerResult: { created: false, matchedBy: 'BusinessPartner' },
+      contactEmployeeResult: { created: false, internalCodes: [] },
+      contactEmployeeFailures: [],
+      hubspotToken: null,
+      dealContactIsContactEmployee: false,
+    });
+    const useCase = new ProcessHubspotCreateQuotation({
+      runtimeRepository: buildRuntimeRepository(context),
+      sapOrderAdapter: {},
+      sapQuotationAdapter: {},
+      hubspotWebhookAdapter: { updateAfterSap: jest.fn().mockResolvedValue({}) },
+      webhookReferenceRepository: { persistReferences: jest.fn() },
+      sapDocumentLinkRepository: { findByDeal: jest.fn().mockResolvedValue(null), create: jest.fn() },
+      salesDocumentConfigRepository: { getSalesDocumentConfig: async () => S4_SALES_DOCUMENT_CONFIG },
+      salesDocumentStrategyFactory: () => ({
+        documentBusinessPartnerResolver: { findOrCreateForDocument },
+        salesDocumentBuilder: { buildQuotationPayload: jest.fn().mockReturnValue({ SoldToParty: '100053', to_Item: [] }) },
+        salesDocumentAdapter: { createQuotation: jest.fn().mockResolvedValue({ DocEntry: 1, DocNum: 1, DocumentLines: [] }) },
+      }),
+      buildWebhookSyncErrorEntry: jest.fn(),
+      buildErrorResponseSnapshot: jest.fn(),
+      buildWebhookSapAudit: jest.fn().mockReturnValue({}),
+      logger: { warn: jest.fn(), info: jest.fn() },
+    });
+    const event = {
+      ...baseEvent,
+      payload: { ...baseEvent.payload, deal: { hs_object_id: '59680314911', deal_currency_code: 'GTQ' } },
+    };
+
+    await useCase.execute({ event, tenantModels });
+
+    expect(findOrCreateForDocument).toHaveBeenCalledWith(
+      expect.objectContaining({ salesArea: expect.objectContaining({ currency: 'GTQ' }) })
+    );
   });
 
   // Fix final: el area de ventas ya se validaba antes del alta, pero la clase de documento solo

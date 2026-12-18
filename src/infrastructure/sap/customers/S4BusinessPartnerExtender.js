@@ -1,4 +1,4 @@
-import { resolveS4CompanyCode } from '#domain/business-partners/s4-business-partner-company-code.service.js';
+import { resolveS4CompanyCode, resolveS4CompanyOverlayFields } from '#domain/business-partners/s4-business-partner-company-code.service.js';
 import { resolveS4SalesAreaOverlayFields } from '#domain/business-partners/s4-business-partner-sales-area-overlay.service.js';
 import { PermanentWebhookError } from '#shared/errors/index.js';
 import { escapeODataString, toNonEmptyString } from '#shared/utils/string.utils.js';
@@ -113,7 +113,7 @@ export class S4BusinessPartnerExtender {
       : null;
 
     if (companyCode) {
-      await this.extendCompany({ key, companyCode, customer, settings, result });
+      await this.extendCompany({ key, companyCode, customer, settings, result, salesArea, creationConfig });
     }
 
     if (salesAreaPlan) {
@@ -123,7 +123,7 @@ export class S4BusinessPartnerExtender {
     return result;
   }
 
-  async extendCompany({ key, companyCode, customer, settings, result }) {
+  async extendCompany({ key, companyCode, customer, settings, result, salesArea, creationConfig }) {
     const entries = readEntries(customer?.to_CustomerCompany);
 
     if (entries.some((entry) => sameText(entry?.CompanyCode, companyCode))) {
@@ -143,6 +143,9 @@ export class S4BusinessPartnerExtender {
         Customer: key,
         CompanyCode: companyCode,
         ...copyFields(entries[0], settings.companyFields),
+        // Configured company values (e.g. the reconciliation account of this channel) win over
+        // what the customer has in another company code.
+        ...resolveS4CompanyOverlayFields(creationConfig, salesArea),
       },
     });
     result.extended.company = true;
@@ -176,6 +179,13 @@ export class S4BusinessPartnerExtender {
       ...copyFields(source, settings.salesAreaFields),
       ...resolveS4SalesAreaOverlayFields(creationConfig, salesArea),
     };
+    // The deal's currency is applied last: the customer's currency in another society must not
+    // leak into this one. Without a deal currency the copied value stays.
+    const dealCurrency = toNonEmptyString(salesArea.currency);
+    if (dealCurrency) {
+      fields.Currency = dealCurrency;
+    }
+
     const missing = settings.salesAreaFields.filter((field) => !toNonEmptyString(fields[field]));
 
     if (missing.length > 0) {

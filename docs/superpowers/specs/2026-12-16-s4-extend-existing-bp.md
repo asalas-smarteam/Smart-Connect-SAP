@@ -67,8 +67,12 @@ was just created is never extended.
    - Every field of `salesAreaFields` must end up non-empty; otherwise a permanent error names
      the missing fields, the customer and the sales area, and nothing is written (the sales area
      is validated before the company POST too).
-   - The company extension is copy-only (no overlay): the reconciliation account and payment
-     terms are reused from the customer.
+   - The company extension copies the configured fields from the customer, then the creation
+     config's `CustomerCompany` overlays (channel over sales organization, `CompanyCode` excluded)
+     win, so the reconciliation account comes from the configured channel/organization when one is
+     set; payment terms stay copied unless an overlay defines them. The sales-area `Currency` is
+     the deal's currency (`salesArea.currency`, from the mapped `TransactionCurrency`) applied
+     last; without a deal currency the copied value is kept.
    - Note the name difference: `A_CustomerCompany` uses `PaymentTerms`, `A_CustomerSalesArea` uses
      `CustomerPaymentTerms`.
 6. Company is done before sales area. Idempotent: when both exist there are no writes. SAP write
