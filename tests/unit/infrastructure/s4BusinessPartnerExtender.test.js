@@ -300,6 +300,74 @@ describe('S4BusinessPartnerExtender', () => {
     expect(request.mock.calls.filter(([arg]) => arg.method === 'get')).toHaveLength(2);
   });
 
+  describe('deal currency and configured reconciliation account', () => {
+    const areaBody = (request) => writes(request).find((call) => call.path.endsWith('A_CustomerSalesArea')).body;
+    const companyBody = (request) => writes(request).find((call) => call.path.endsWith('A_CustomerCompany')).body;
+    const readBoth = () => customer({ companies: [COMPANY_2000], areas: [AREA_ORGA_02] });
+    const withOverlays = (overlays) => ({ ...ENABLED_CONFIG, ...overlays });
+
+    it('sends the deal currency instead of the copied Currency, even over an overlay', async () => {
+      const { extender, request } = build({ read: readBoth() });
+
+      await run(extender, {
+        salesArea: { ...SALES_AREA, currency: 'GTQ' },
+        creationConfig: withOverlays({
+          byDistributionChannel: { '01': { CustomerSalesArea: { Currency: 'EUR' } } },
+        }),
+      });
+
+      expect(areaBody(request).Currency).toBe('GTQ');
+      expect(areaBody(request).SalesGroup).toBe('001');
+    });
+
+    it('keeps the copied Currency when the deal has none', async () => {
+      const { extender, request } = build({ read: readBoth() });
+
+      await run(extender, { salesArea: { ...SALES_AREA, currency: null } });
+
+      expect(areaBody(request).Currency).toBe('USD');
+    });
+
+    it('overrides the copied ReconciliationAccount with the channel overlay', async () => {
+      const { extender, request } = build({ read: readBoth() });
+
+      await run(extender, {
+        creationConfig: withOverlays({
+          byDistributionChannel: { '01': { CustomerCompany: { ReconciliationAccount: '12100001' } } },
+        }),
+      });
+
+      expect(companyBody(request)).toMatchObject({ ReconciliationAccount: '12100001', PaymentTerms: 'Z060' });
+    });
+
+    it('uses the organization overlay when the channel has none, and the channel wins otherwise', async () => {
+      const orgOnly = build({ read: readBoth() });
+      await run(orgOnly.extender, {
+        creationConfig: withOverlays({
+          bySalesOrganization: { ORGA: { CustomerCompany: { ReconciliationAccount: '12100002' } } },
+        }),
+      });
+      expect(companyBody(orgOnly.request).ReconciliationAccount).toBe('12100002');
+
+      const both = build({ read: readBoth() });
+      await run(both.extender, {
+        creationConfig: withOverlays({
+          bySalesOrganization: { ORGA: { CustomerCompany: { ReconciliationAccount: '12100002' } } },
+          byDistributionChannel: { '01': { CustomerCompany: { ReconciliationAccount: '12100001' } } },
+        }),
+      });
+      expect(companyBody(both.request).ReconciliationAccount).toBe('12100001');
+    });
+
+    it('keeps the copied ReconciliationAccount and PaymentTerms when no overlay defines them', async () => {
+      const { extender, request } = build({ read: readBoth() });
+
+      await run(extender);
+
+      expect(companyBody(request)).toMatchObject({ ReconciliationAccount: '0013100000', PaymentTerms: 'Z060' });
+    });
+  });
+
   describe('sales area body', () => {
     const CHANNEL = '01';
     const salesAreaBody = (request) => writes(request).find((call) => call.path.endsWith('A_CustomerSalesArea')).body;
@@ -375,7 +443,7 @@ describe('S4BusinessPartnerExtender', () => {
       });
     });
 
-    it('does not apply overlays to the company extension', async () => {
+    it('applies the company overlay over the copied company value', async () => {
       const { extender, request } = build({ read: customer({ companies: [COMPANY_2000], areas: [AREA_MATCH] }) });
 
       await run(extender, {
@@ -384,7 +452,7 @@ describe('S4BusinessPartnerExtender', () => {
         }),
       });
 
-      expect(writes(request)[0].body.ReconciliationAccount).toBe('0013100000');
+      expect(writes(request)[0].body.ReconciliationAccount).toBe('9999999999');
     });
 
     it('fails permanently without any write when a required field is still empty', async () => {
