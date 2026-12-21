@@ -162,7 +162,7 @@ describe('S4SalesDocumentConfigRepository', () => {
       extendExisting: {
         enabled: false,
         companyFields: ['ReconciliationAccount', 'PaymentTerms'],
-        salesAreaFields: ['Currency', 'SupplyingPlant', 'ShippingCondition', 'CustomerPaymentTerms', 'SalesGroup', 'CustomerAccountAssignmentGroup', 'CustomerPricingProcedure'],
+        salesAreaFields: ['Currency', 'SupplyingPlant', 'ShippingCondition', 'CustomerPaymentTerms', 'CustomerAccountAssignmentGroup', 'CustomerPricingProcedure'],
       },
     });
   });
@@ -237,7 +237,7 @@ describe('S4SalesDocumentConfigRepository', () => {
       extendExisting: {
         enabled: false,
         companyFields: ['ReconciliationAccount', 'PaymentTerms'],
-        salesAreaFields: ['Currency', 'SupplyingPlant', 'ShippingCondition', 'CustomerPaymentTerms', 'SalesGroup', 'CustomerAccountAssignmentGroup', 'CustomerPricingProcedure'],
+        salesAreaFields: ['Currency', 'SupplyingPlant', 'ShippingCondition', 'CustomerPaymentTerms', 'CustomerAccountAssignmentGroup', 'CustomerPricingProcedure'],
       },
     });
   });
@@ -291,7 +291,7 @@ describe('S4SalesDocumentConfigRepository', () => {
       extendExisting: {
         enabled: false,
         companyFields: ['ReconciliationAccount', 'PaymentTerms'],
-        salesAreaFields: ['Currency', 'SupplyingPlant', 'ShippingCondition', 'CustomerPaymentTerms', 'SalesGroup', 'CustomerAccountAssignmentGroup', 'CustomerPricingProcedure'],
+        salesAreaFields: ['Currency', 'SupplyingPlant', 'ShippingCondition', 'CustomerPaymentTerms', 'CustomerAccountAssignmentGroup', 'CustomerPricingProcedure'],
       },
     });
   });
@@ -374,7 +374,7 @@ describe('S4SalesDocumentConfigRepository', () => {
     const DISABLED = {
       enabled: false,
       companyFields: ['ReconciliationAccount', 'PaymentTerms'],
-      salesAreaFields: ['Currency', 'SupplyingPlant', 'ShippingCondition', 'CustomerPaymentTerms', 'SalesGroup', 'CustomerAccountAssignmentGroup', 'CustomerPricingProcedure'],
+      salesAreaFields: ['Currency', 'SupplyingPlant', 'ShippingCondition', 'CustomerPaymentTerms', 'CustomerAccountAssignmentGroup', 'CustomerPricingProcedure'],
     };
 
     it('is disabled when the block is absent', async () => {

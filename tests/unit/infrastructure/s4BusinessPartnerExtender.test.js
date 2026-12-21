@@ -8,11 +8,14 @@ const SALES_AREA = { salesOrganization: 'ORGA', distributionChannel: '01', divis
 // CustomerPaymentTerms while A_CustomerCompany carries PaymentTerms.
 const SALES_AREA_FIELDS = [
   'Currency', 'SupplyingPlant', 'ShippingCondition', 'CustomerPaymentTerms',
-  'SalesGroup', 'CustomerAccountAssignmentGroup', 'CustomerPricingProcedure',
+  'CustomerAccountAssignmentGroup', 'CustomerPricingProcedure',
 ];
 
 const ENABLED_CONFIG = {
   defaults: { CustomerCompany: { CompanyCode: '1000' } },
+  // The sales group is only valid for its own sales office, so it always comes from the
+  // organization overlay and never from the customer's other sales areas.
+  bySalesOrganization: { ORGA: { CustomerSalesArea: { SalesGroup: '010' } } },
   extendExisting: {
     enabled: true,
     companyFields: ['ReconciliationAccount', 'PaymentTerms'],
@@ -138,7 +141,7 @@ describe('S4BusinessPartnerExtender', () => {
       path: '/API_BUSINESS_PARTNER/A_CustomerSalesArea',
       body: {
         Customer: '100053', SalesOrganization: 'ORGA', DistributionChannel: '01', Division: '00',
-        ...AREA_VALUES,
+        ...AREA_VALUES, SalesGroup: '010',
       },
     }]);
     expect(result.extended).toEqual({ company: false, salesArea: true });
@@ -210,7 +213,7 @@ describe('S4BusinessPartnerExtender', () => {
     await run(extender, {
       creationConfig: {
         ...ENABLED_CONFIG,
-        bySalesOrganization: { ORGA: { CustomerCompany: { CompanyCode: 'CCA1' } } },
+        bySalesOrganization: { ORGA: { CustomerCompany: { CompanyCode: 'CCA1' }, CustomerSalesArea: { SalesGroup: '010' } } },
       },
     });
 
@@ -220,7 +223,7 @@ describe('S4BusinessPartnerExtender', () => {
   it('skips the company extension with a warning when no company code resolves', async () => {
     const { extender, request, logger } = build({ read: customer({ companies: [COMPANY_2000], areas: [AREA_ORGA_02] }) });
 
-    const result = await run(extender, { creationConfig: { extendExisting: ENABLED_CONFIG.extendExisting } });
+    const result = await run(extender, { creationConfig: { extendExisting: ENABLED_CONFIG.extendExisting, bySalesOrganization: ENABLED_CONFIG.bySalesOrganization } });
 
     expect(logger.warn).toHaveBeenCalled();
     expect(writes(request).map((call) => call.path)).toEqual(['/API_BUSINESS_PARTNER/A_CustomerSalesArea']);
@@ -300,6 +303,132 @@ describe('S4BusinessPartnerExtender', () => {
     expect(request.mock.calls.filter(([arg]) => arg.method === 'get')).toHaveLength(2);
   });
 
+  describe('deal currency and configured reconciliation account', () => {
+    const areaBody = (request) => writes(request).find((call) => call.path.endsWith('A_CustomerSalesArea')).body;
+    const companyBody = (request) => writes(request).find((call) => call.path.endsWith('A_CustomerCompany')).body;
+    const readBoth = () => customer({ companies: [COMPANY_2000], areas: [AREA_ORGA_02] });
+    const withOverlays = (overlays) => ({ ...ENABLED_CONFIG, ...overlays });
+
+    it('sends the deal currency instead of the copied Currency, even over an overlay', async () => {
+      const { extender, request } = build({ read: readBoth() });
+
+      await run(extender, {
+        salesArea: { ...SALES_AREA, currency: 'GTQ' },
+        creationConfig: withOverlays({
+          byDistributionChannel: { '01': { CustomerSalesArea: { Currency: 'EUR' } } },
+        }),
+      });
+
+      expect(areaBody(request).Currency).toBe('GTQ');
+      expect(areaBody(request).SalesGroup).toBe('010');
+    });
+
+    it('keeps the copied Currency when the deal has none', async () => {
+      const { extender, request } = build({ read: readBoth() });
+
+      await run(extender, { salesArea: { ...SALES_AREA, currency: null } });
+
+      expect(areaBody(request).Currency).toBe('USD');
+    });
+
+    it('overrides the copied ReconciliationAccount with the channel overlay', async () => {
+      const { extender, request } = build({ read: readBoth() });
+
+      await run(extender, {
+        creationConfig: withOverlays({
+          byDistributionChannel: { '01': { CustomerCompany: { ReconciliationAccount: '12100001' } } },
+        }),
+      });
+
+      expect(companyBody(request)).toMatchObject({ ReconciliationAccount: '12100001', PaymentTerms: 'Z060' });
+    });
+
+    it('uses the organization overlay when the channel has none, and the channel wins otherwise', async () => {
+      const orgOnly = build({ read: readBoth() });
+      await run(orgOnly.extender, {
+        creationConfig: withOverlays({
+          bySalesOrganization: { ORGA: { CustomerCompany: { ReconciliationAccount: '12100002' }, CustomerSalesArea: { SalesGroup: '010' } } },
+        }),
+      });
+      expect(companyBody(orgOnly.request).ReconciliationAccount).toBe('12100002');
+
+      const both = build({ read: readBoth() });
+      await run(both.extender, {
+        creationConfig: withOverlays({
+          bySalesOrganization: { ORGA: { CustomerCompany: { ReconciliationAccount: '12100002' }, CustomerSalesArea: { SalesGroup: '010' } } },
+          byDistributionChannel: { '01': { CustomerCompany: { ReconciliationAccount: '12100001' } } },
+        }),
+      });
+      expect(companyBody(both.request).ReconciliationAccount).toBe('12100001');
+    });
+
+    it('keeps the copied ReconciliationAccount and PaymentTerms when no overlay defines them', async () => {
+      const { extender, request } = build({ read: readBoth() });
+
+      await run(extender);
+
+      expect(companyBody(request)).toMatchObject({ ReconciliationAccount: '0013100000', PaymentTerms: 'Z060' });
+    });
+  });
+
+  describe('sales group', () => {
+    const areaBody = (request) => writes(request).find((call) => call.path.endsWith('A_CustomerSalesArea')).body;
+    const readOrga02 = () => customer({ companies: [COMPANY_1000], areas: [AREA_ORGA_02] });
+    const noGroupConfig = { ...ENABLED_CONFIG, bySalesOrganization: {} };
+
+    it('uses the organization overlay group, not the copied one', async () => {
+      const { extender, request } = build({ read: readOrga02() });
+
+      await run(extender);
+
+      expect(areaBody(request).SalesGroup).toBe('010');
+    });
+
+    it('lets the channel overlay group win over the organization one', async () => {
+      const { extender, request } = build({ read: readOrga02() });
+
+      await run(extender, {
+        creationConfig: {
+          ...ENABLED_CONFIG,
+          byDistributionChannel: { '01': { CustomerSalesArea: { SalesGroup: '020' } } },
+        },
+      });
+
+      expect(areaBody(request).SalesGroup).toBe('020');
+    });
+
+    it('never copies the group, even when the copy list names it', async () => {
+      const { extender, request } = build({ read: readOrga02() });
+
+      await run(extender, {
+        creationConfig: {
+          ...ENABLED_CONFIG,
+          extendExisting: { ...ENABLED_CONFIG.extendExisting, salesAreaFields: [...SALES_AREA_FIELDS, 'SalesGroup'] },
+        },
+      });
+
+      expect(areaBody(request).SalesGroup).toBe('010');
+    });
+
+    it('fails before any POST, company included, when no group is configured', async () => {
+      const { extender, request } = build({
+        read: customer({ companies: [COMPANY_2000], areas: [AREA_ORGA_02] }),
+      });
+
+      await expect(run(extender, { creationConfig: noGroupConfig })).rejects.toThrow(PermanentWebhookError);
+      await expect(run(extender, { creationConfig: noGroupConfig }))
+        .rejects.toThrow(/ORGA.*bySalesOrganization\.ORGA\.CustomerSalesArea\.SalesGroup/);
+      expect(writes(request)).toHaveLength(0);
+    });
+
+    it('does not require a group when the sales area already exists', async () => {
+      const { extender, request } = build({ read: customer({ companies: [COMPANY_1000], areas: [AREA_MATCH] }) });
+
+      await expect(run(extender, { creationConfig: noGroupConfig })).resolves.toBeDefined();
+      expect(writes(request)).toHaveLength(0);
+    });
+  });
+
   describe('sales area body', () => {
     const CHANNEL = '01';
     const salesAreaBody = (request) => writes(request).find((call) => call.path.endsWith('A_CustomerSalesArea')).body;
@@ -320,12 +449,12 @@ describe('S4BusinessPartnerExtender', () => {
 
       await run(extender, {
         creationConfig: withOverlays({
-          bySalesOrganization: { ORGA: { CustomerSalesArea: { Currency: 'GBP', SupplyingPlant: 'P200' } } },
+          bySalesOrganization: { ORGA: { CustomerSalesArea: { Currency: 'GBP', SupplyingPlant: 'P200', SalesGroup: '010' } } },
           byDistributionChannel: { [CHANNEL]: { CustomerSalesArea: { Currency: 'EUR' } } },
         }),
       });
 
-      expect(salesAreaBody(request)).toMatchObject({ Currency: 'EUR', SupplyingPlant: 'P200', SalesGroup: '001' });
+      expect(salesAreaBody(request)).toMatchObject({ Currency: 'EUR', SupplyingPlant: 'P200', SalesGroup: '010' });
     });
 
     it('applies an overlay scalar that is not in the copy list', async () => {
@@ -333,7 +462,7 @@ describe('S4BusinessPartnerExtender', () => {
 
       await run(extender, {
         creationConfig: withOverlays({
-          bySalesOrganization: { ORGA: { CustomerSalesArea: { SalesOffice: 'S100' } } },
+          bySalesOrganization: { ORGA: { CustomerSalesArea: { SalesOffice: 'S100', SalesGroup: '010' } } },
         }),
       });
 
@@ -346,7 +475,7 @@ describe('S4BusinessPartnerExtender', () => {
       await run(extender, {
         creationConfig: withOverlays({
           bySalesOrganization: {
-            ORGA: { CustomerSalesArea: { to_SalesAreaTax: [{ CustomerTaxCategory: 'X' }], Currency: '' } },
+            ORGA: { CustomerSalesArea: { to_SalesAreaTax: [{ CustomerTaxCategory: 'X' }], Currency: '', SalesGroup: '010' } },
           },
         }),
       });
@@ -363,7 +492,7 @@ describe('S4BusinessPartnerExtender', () => {
           bySalesOrganization: {
             ORGA: {
               CustomerSalesArea: {
-                Customer: 'OTHER', SalesOrganization: 'ORGX', DistributionChannel: '99', Division: '88',
+                Customer: 'OTHER', SalesOrganization: 'ORGX', DistributionChannel: '99', Division: '88', SalesGroup: '010',
               },
             },
           },
@@ -375,16 +504,16 @@ describe('S4BusinessPartnerExtender', () => {
       });
     });
 
-    it('does not apply overlays to the company extension', async () => {
+    it('applies the company overlay over the copied company value', async () => {
       const { extender, request } = build({ read: customer({ companies: [COMPANY_2000], areas: [AREA_MATCH] }) });
 
       await run(extender, {
         creationConfig: withOverlays({
-          bySalesOrganization: { ORGA: { CustomerCompany: { ReconciliationAccount: '9999999999' } } },
+          bySalesOrganization: { ORGA: { CustomerCompany: { ReconciliationAccount: '9999999999' }, CustomerSalesArea: { SalesGroup: '010' } } },
         }),
       });
 
-      expect(writes(request)[0].body.ReconciliationAccount).toBe('0013100000');
+      expect(writes(request)[0].body.ReconciliationAccount).toBe('9999999999');
     });
 
     it('fails permanently without any write when a required field is still empty', async () => {
@@ -398,7 +527,7 @@ describe('S4BusinessPartnerExtender', () => {
       const failure = run(extender);
 
       await expect(failure).rejects.toThrow(PermanentWebhookError);
-      await expect(run(extender)).rejects.toThrow(/SupplyingPlant, SalesGroup.*100053.*ORGA\/01\/00/);
+      await expect(run(extender)).rejects.toThrow(/SupplyingPlant.*100053.*ORGA\/01\/00/);
       expect(writes(request)).toEqual([]);
     });
 
@@ -409,7 +538,7 @@ describe('S4BusinessPartnerExtender', () => {
 
       await run(extender, {
         creationConfig: withOverlays({
-          bySalesOrganization: { ORGA: { CustomerSalesArea: { SupplyingPlant: 'P300' } } },
+          bySalesOrganization: { ORGA: { CustomerSalesArea: { SupplyingPlant: 'P300', SalesGroup: '010' } } },
         }),
       });
 
@@ -430,7 +559,7 @@ describe('S4BusinessPartnerExtender', () => {
 
       expect(salesAreaBody(request)).toEqual({
         Customer: '100053', SalesOrganization: 'ORGA', DistributionChannel: '01', Division: '00',
-        CustomerPricingProcedure: '1',
+        CustomerPricingProcedure: '1', SalesGroup: '010',
       });
     });
   });

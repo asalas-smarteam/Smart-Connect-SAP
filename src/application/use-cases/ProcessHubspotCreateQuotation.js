@@ -256,6 +256,8 @@ export class ProcessHubspotCreateQuotation {
         salesOrganization: resolveS4HeaderFieldValue(mappedDeal, salesDocumentConfig.salesOrganization, 'SalesOrganization'),
         distributionChannel: resolveS4HeaderFieldValue(mappedDeal, salesDocumentConfig.distributionChannel, 'DistributionChannel'),
         division: resolveS4HeaderFieldValue(mappedDeal, salesDocumentConfig.division, 'OrganizationDivision'),
+        // Used when an existing customer is extended to this sales area.
+        currency: toNonEmptyString(mappedDeal?.TransactionCurrency),
       };
 
       // Built BEFORE the Business Partner step: a malformed object fails here, so it never
