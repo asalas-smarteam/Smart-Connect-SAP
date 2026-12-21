@@ -9,6 +9,7 @@ import { escapeODataString, toNonEmptyString } from '#shared/utils/string.utils.
 const CUSTOMER_PATH = '/API_BUSINESS_PARTNER/A_Customer';
 const CUSTOMER_COMPANY_PATH = '/API_BUSINESS_PARTNER/A_CustomerCompany';
 const CUSTOMER_SALES_AREA_PATH = '/API_BUSINESS_PARTNER/A_CustomerSalesArea';
+const SALES_GROUP_FIELD = 'SalesGroup';
 
 // OData v2 may deliver a navigation property as a plain array (the transport unwraps envelopes)
 // or still wrapped as { results: [...] }.
@@ -174,11 +175,18 @@ export class S4BusinessPartnerExtender {
     const source = entries.find((entry) => sameText(entry?.SalesOrganization, target.SalesOrganization)) ?? entries[0];
 
     // Copied from the source entry, then the creation config overlays win; the deal's own keys
-    // always come last.
+    // always come last. The sales group is never copied: it is only valid for its own sales
+    // office, so it must come from the overlays.
     const fields = {
-      ...copyFields(source, settings.salesAreaFields),
+      ...copyFields(source, settings.salesAreaFields.filter((field) => field !== SALES_GROUP_FIELD)),
       ...resolveS4SalesAreaOverlayFields(creationConfig, salesArea),
     };
+
+    if (!toNonEmptyString(fields[SALES_GROUP_FIELD])) {
+      throw new PermanentWebhookError(
+        `No ${SALES_GROUP_FIELD} is configured for sales organization ${target.SalesOrganization}: set bySalesOrganization.${target.SalesOrganization}.CustomerSalesArea.${SALES_GROUP_FIELD} in the s4BusinessPartnerCreation config; customer ${key} cannot be extended to sales area ${target.SalesOrganization}/${target.DistributionChannel}/${target.Division}`
+      );
+    }
     // The deal's currency is applied last: the customer's currency in another society must not
     // leak into this one. Without a deal currency the copied value stays.
     const dealCurrency = toNonEmptyString(salesArea.currency);

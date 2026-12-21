@@ -19,7 +19,7 @@ disabled: behavior is identical to before and no extra request is made.
     "companyFields": ["ReconciliationAccount", "PaymentTerms"],
     "salesAreaFields": [
       "Currency", "SupplyingPlant", "ShippingCondition", "CustomerPaymentTerms",
-      "SalesGroup", "CustomerAccountAssignmentGroup", "CustomerPricingProcedure"
+      "CustomerAccountAssignmentGroup", "CustomerPricingProcedure"
     ]
   }
 }
@@ -64,7 +64,12 @@ was just created is never extended.
      non-empty string values apply (nested values such as `to_SalesAreaTax` are skipped), even
      when the key is not in `salesAreaFields`. `Customer`, `SalesOrganization`,
      `DistributionChannel` and `Division` are always the deal's.
-   - Every field of `salesAreaFields` must end up non-empty; otherwise a permanent error names
+   - The sales group is never copied: a group is only valid for its own sales office, and omitting
+     it fails the mandatory `VKGRP` check. `SalesGroup` comes from the overlays
+     (`bySalesOrganization[org].CustomerSalesArea.SalesGroup`, the channel overlay wins). When none
+     resolves, a permanent error names the sales organization and that config path, before any
+     POST (the company code is not extended either). An already existing sales area needs none.
+   - Every other field of `salesAreaFields` must end up non-empty; otherwise a permanent error names
      the missing fields, the customer and the sales area, and nothing is written (the sales area
      is validated before the company POST too).
    - The company extension copies the configured fields from the customer, then the creation

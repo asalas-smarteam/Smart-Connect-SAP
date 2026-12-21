@@ -28,13 +28,12 @@ function toStringList(value) {
 
 const EXTEND_EXISTING_COMPANY_FIELDS = ['ReconciliationAccount', 'PaymentTerms'];
 // A_CustomerSalesArea names the payment terms CustomerPaymentTerms, unlike A_CustomerCompany
-// (PaymentTerms). The first six are mandatory for SAP to accept a sales area (KNVV).
+// (PaymentTerms). The first six listed here are mandatory for SAP to accept a sales area (KNVV).
 const EXTEND_EXISTING_SALES_AREA_FIELDS = [
   'Currency',
   'SupplyingPlant',
   'ShippingCondition',
   'CustomerPaymentTerms',
-  'SalesGroup',
   'CustomerAccountAssignmentGroup',
   'CustomerPricingProcedure',
 ];
