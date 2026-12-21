@@ -381,6 +381,49 @@ describe('order-builder.service buildQuotationLineUpdates', () => {
     ]);
   });
 
+  it('sends PriceAfterVAT and omits UnitPrice on an existing line when PriceAfterVAT is mapped', () => {
+    const updates = buildQuotationLineUpdates({
+      productMappings,
+      lineMappings: [{ sourceField: 'PriceAfterVAT', targetField: 'price' }],
+      linkLines,
+      taxCodes: [{ Rate: 12, Code: 'IVA' }],
+      discountConfig: { isRequired: true, fieldMappings: {} },
+      lineItems: [
+        {
+          hubspot_id: 'li-1',
+          hs_sku: 'A01',
+          quantity: '1',
+          price: '1122.64',
+          hs_discount_percentage: '10',
+          hs_tax_rate: '12',
+        },
+      ],
+    });
+
+    expect(updates).toEqual([
+      {
+        LineNum: 0,
+        PriceAfterVAT: '1122.64',
+        Quantity: 1,
+        DiscountPercent: 10,
+        TaxCode: 'IVA',
+      },
+    ]);
+    expect(updates[0]).not.toHaveProperty('UnitPrice');
+  });
+
+  it('keeps sending UnitPrice on an existing line when PriceAfterVAT is not mapped', () => {
+    const updates = buildQuotationLineUpdates({
+      productMappings,
+      lineMappings: [],
+      linkLines,
+      lineItems: [{ hubspot_id: 'li-1', hs_sku: 'A01', quantity: '1', price: '1122.64' }],
+    });
+
+    expect(updates[0]).toMatchObject({ LineNum: 0, UnitPrice: 1122.64 });
+    expect(updates[0]).not.toHaveProperty('PriceAfterVAT');
+  });
+
   it('matches by product id and takes UnitPrice from `price` and WarehouseCode from the payload', () => {
     // HubSpot workflow sends the product id in hubspot_id instead of the line item id,
     // the price in `price`, and may change the warehouse via `warehouseCode`.
