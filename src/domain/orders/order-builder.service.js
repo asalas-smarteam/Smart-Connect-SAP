@@ -801,7 +801,12 @@ export function buildQuotationLineUpdates({ lineItems, productMappings, lineMapp
 
       const line = { ...mappedLine, LineNum: matchedLink.sapLineNum };
 
-      if (Number.isFinite(unitPrice)) {
+      // B1 takes either the net price or the VAT-inclusive price, never both. Same rule as the
+      // create path: when the tenant maps PriceAfterVAT, UnitPrice is omitted so SAP derives it.
+      if (
+        !Object.prototype.hasOwnProperty.call(mappedLine, 'PriceAfterVAT')
+        && Number.isFinite(unitPrice)
+      ) {
         line.UnitPrice = unitPrice;
       }
 
