@@ -132,6 +132,94 @@ function normalizeFreightCondition(rawFreightCondition) {
   return { conditionType, dealField, ...(currencyField ? { currencyField } : {}) };
 }
 
+const DEFAULT_CLERK_PATH = '/ZCREACION_BP_EXT_SRV/ZCustomerCompanyExtSet';
+
+function toTextMap(value) {
+  return Object.fromEntries(
+    Object.entries(toPlainObject(value))
+      .map(([key, entry]) => [key, typeof entry === 'string' ? toNonEmptyString(entry) : null])
+      .filter(([, entry]) => entry)
+  );
+}
+
+// The blocks below are opt-in: they are returned only when a literal boolean true enables them, so
+// the config of a tenant that does not use them keeps its current shape.
+function normalizeTaxIdValidation(raw) {
+  if (raw?.enabled !== true) {
+    return undefined;
+  }
+
+  const byTaxType = {};
+  for (const [type, rule] of Object.entries(toPlainObject(raw.byTaxType))) {
+    if (Number.isInteger(rule?.digits) && rule.digits > 0) {
+      byTaxType[type.trim().toUpperCase()] = {
+        digits: rule.digits,
+        label: toNonEmptyString(rule.label) ?? type,
+      };
+    }
+  }
+
+  return { enabled: true, byTaxType };
+}
+
+function normalizeDuplicateCheck(raw) {
+  const byTaxNumber = raw?.byTaxNumber === true;
+  const byName = raw?.byName === true;
+
+  return byTaxNumber || byName ? { byTaxNumber, byName } : undefined;
+}
+
+function normalizeAllowedSalesAreaValues(raw) {
+  const catalogs = Object.fromEntries(
+    Object.entries(toPlainObject(raw))
+      .map(([field, values]) => [field, toFieldNameList(values)])
+      .filter(([, values]) => values.length > 0)
+  );
+
+  return Object.keys(catalogs).length > 0 ? catalogs : undefined;
+}
+
+function normalizeFiscalClassification(raw) {
+  if (raw?.enabled !== true) {
+    return undefined;
+  }
+
+  return {
+    enabled: true,
+    default: toNonEmptyString(raw.default),
+    exempt: toNonEmptyString(raw.exempt),
+    byDistributionChannel: toTextMap(raw.byDistributionChannel),
+    excludedSalesOrganizations: toFieldNameList(raw.excludedSalesOrganizations),
+    exemptProperty: toNonEmptyString(raw.exemptProperty),
+  };
+}
+
+function normalizeAccountingClerk(raw) {
+  if (raw?.enabled !== true) {
+    return undefined;
+  }
+
+  return {
+    enabled: true,
+    path: toNonEmptyString(raw.path) ?? DEFAULT_CLERK_PATH,
+    previousAccount: toNonEmptyString(raw.previousAccount),
+    onMissing: raw.onMissing === 'reject' ? 'reject' : 'warn',
+    bySalesOrganization: Object.fromEntries(
+      Object.entries(toPlainObject(raw.bySalesOrganization)).map(([org, row]) => [org, toTextMap(row)])
+    ),
+  };
+}
+
+function normalizeValidityCheck(raw) {
+  return raw?.enabled === true
+    ? { enabled: true, timeZone: toNonEmptyString(raw.timeZone) ?? 'UTC' }
+    : undefined;
+}
+
+function omitUndefined(value) {
+  return Object.fromEntries(Object.entries(value).filter(([, entry]) => entry !== undefined));
+}
+
 export function buildS4SalesDocumentDefaults() {
   return {
     quotationType: null,
@@ -192,6 +280,7 @@ export class S4SalesDocumentConfigRepository {
         // fields a seller may change after creation. The current flow does not read it.
         editableHeaderFields: toFieldNameList(raw.editableHeaderFields),
         ...(freightCondition ? { freightCondition } : {}),
+        ...omitUndefined({ validityCheck: normalizeValidityCheck(raw.validityCheck) }),
       };
     } catch (error) {
       console.error('s4SalesDocument config read error:', error);
@@ -220,6 +309,17 @@ export class S4SalesDocumentConfigRepository {
         // Only a literal boolean true opts in; "true", 1 and the like stay off.
         uppercaseOrganizationName: raw.uppercaseOrganizationName === true,
         extendExisting: normalizeExtendExisting(raw.extendExisting),
+        ...omitUndefined({
+          splitOrganizationName: raw.splitOrganizationName === true || undefined,
+          taxIdValidation: normalizeTaxIdValidation(raw.taxIdValidation),
+          duplicateCheck: normalizeDuplicateCheck(raw.duplicateCheck),
+          allowedSalesAreaValues: normalizeAllowedSalesAreaValues(raw.allowedSalesAreaValues),
+          fiscalClassification: normalizeFiscalClassification(raw.fiscalClassification),
+          completeCustomerFields: toFieldNameList(raw.completeCustomerFields).length > 0
+            ? toFieldNameList(raw.completeCustomerFields)
+            : undefined,
+          accountingClerk: normalizeAccountingClerk(raw.accountingClerk),
+        }),
       };
     } catch (error) {
       console.error('s4BusinessPartnerCreation config read error:', error);
