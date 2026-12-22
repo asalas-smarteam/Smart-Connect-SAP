@@ -1,7 +1,14 @@
 import { mapHubspotToSapFields } from '#domain/orders/order-builder.service.js';
 import { buildS4BusinessPartnerCreatePayload } from '#domain/business-partners/s4-business-partner-payload.service.js';
 import { resolveBusinessPartnerSyncPlan } from '#application/use-cases/webhookQuotationSupport.js';
+import {
+  assertS4TaxIdentification,
+  readS4TaxIdentification,
+  resolveS4AccountingClerk,
+} from '#domain/business-partners/s4-business-partner-rules.service.js';
+import { S4BusinessPartnerDuplicateFinder } from './S4BusinessPartnerDuplicateFinder.js';
 import { S4BusinessPartnerExtender } from './S4BusinessPartnerExtender.js';
+import { S4CustomerCompleter } from './S4CustomerCompleter.js';
 import { PermanentWebhookError } from '#shared/errors/index.js';
 import { escapeODataString, toNonEmptyString } from '#shared/utils/string.utils.js';
 
@@ -50,6 +57,8 @@ export class S4DocumentBusinessPartnerResolver {
     webhookReferenceRepository,
     logger = { warn: () => {} },
     businessPartnerExtender = null,
+    duplicateFinder = null,
+    customerCompleter = null,
   }) {
     if (!transport) {
       throw new Error('transport is required for S4DocumentBusinessPartnerResolver');
@@ -64,6 +73,9 @@ export class S4DocumentBusinessPartnerResolver {
     // the creation config enables `extendExisting`.
     this.businessPartnerExtender = businessPartnerExtender
       ?? new S4BusinessPartnerExtender({ transport, logger });
+    // Both only act when the creation config enables their blocks.
+    this.duplicateFinder = duplicateFinder ?? new S4BusinessPartnerDuplicateFinder({ transport });
+    this.customerCompleter = customerCompleter ?? new S4CustomerCompleter({ transport, logger });
   }
 
   async findByKey(businessPartner) {
@@ -139,6 +151,7 @@ export class S4DocumentBusinessPartnerResolver {
 
     const businessPartnerResult = await this.resolveBusinessPartner({
       mappedCompany: mappedSource,
+      company: contactIsBusinessPartner ? null : company,
       defaultFindSAP,
       creationConfig,
       salesArea,
@@ -197,6 +210,15 @@ export class S4DocumentBusinessPartnerResolver {
       creationConfig,
       category,
     });
+    const extendedCompany = extension?.extended?.company === true
+      ? extension.requests.find((request) => request.CompanyCode)?.CompanyCode
+      : null;
+    const clerk = await this.customerCompleter.sendAccountingClerk({
+      businessPartner: cardCode,
+      companyCode: extendedCompany,
+      salesArea,
+      accountingClerk: creationConfig?.accountingClerk,
+    });
 
     return {
       cardCode,
@@ -208,12 +230,14 @@ export class S4DocumentBusinessPartnerResolver {
         matchedBy,
         businessPartner: found,
         ...(extension ? { extension } : {}),
+        ...(clerk ? { completion: [clerk] } : {}),
       },
     };
   }
 
   async resolveBusinessPartner({
     mappedCompany,
+    company = null,
     defaultFindSAP,
     creationConfig,
     salesArea,
@@ -258,13 +282,44 @@ export class S4DocumentBusinessPartnerResolver {
       }
     }
 
+    // From here on the customer is new. Everything that can be refused is refused before the POST.
+    assertS4TaxIdentification({
+      mappedCompany,
+      validation: creationConfig?.taxIdValidation,
+      category,
+    });
+
+    const duplicateCheck = creationConfig?.duplicateCheck;
+    const tax = readS4TaxIdentification(mappedCompany);
+
+    if (duplicateCheck?.byTaxNumber === true && tax.number) {
+      const owner = await this.duplicateFinder.findByTaxNumber(tax);
+
+      if (owner) {
+        return this.buildFoundResult({
+          found: { BusinessPartner: owner }, matchedBy: 'BPTaxNumber', salesArea, creationConfig, category,
+        });
+      }
+    }
+
+    // Called for its check only: with onMissing 'reject' it stops before anything is created.
+    resolveS4AccountingClerk({ salesArea, accountingClerk: creationConfig?.accountingClerk });
+
     const createPayload = buildS4BusinessPartnerCreatePayload({
       mappedCompany,
+      company,
       creationConfig,
       salesArea,
       category,
       logger: this.logger,
     });
+
+    if (duplicateCheck?.byName === true && createPayload.OrganizationBPName1) {
+      await this.duplicateFinder.assertNameIsFree({
+        name1: createPayload.OrganizationBPName1,
+        name2: createPayload.OrganizationBPName2,
+      });
+    }
 
     const created = await this.transport.request({
       method: 'post',
@@ -278,13 +333,27 @@ export class S4DocumentBusinessPartnerResolver {
       throw new Error('La creación del BusinessPartner en S/4 no devolvió BusinessPartner');
     }
 
+    const completion = [
+      await this.customerCompleter.completeGeneralData({
+        businessPartner: cardCode,
+        customer: createPayload.to_Customer,
+        fields: creationConfig?.completeCustomerFields,
+      }),
+      await this.customerCompleter.sendAccountingClerk({
+        businessPartner: cardCode,
+        companyCode: createPayload.to_Customer?.to_CustomerCompany?.[0]?.CompanyCode,
+        salesArea,
+        accountingClerk: creationConfig?.accountingClerk,
+      }),
+    ].filter(Boolean);
+
     return {
       cardCode,
       created: true,
       matchedBy: null,
       businessPartner: created,
       requestPayload: createPayload,
-      responsePayload: created,
+      responsePayload: completion.length > 0 ? { ...created, completion } : created,
     };
   }
 }

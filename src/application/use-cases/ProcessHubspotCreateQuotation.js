@@ -26,6 +26,7 @@ import {
   resolveS4HeaderFieldValue,
   resolveS4RequiredHeaderFields,
 } from '#domain/orders/s4-sales-document-builder.service.js';
+import { assertS4QuotationValidity } from '#domain/orders/s4-quotation-validity.service.js';
 import { SAP_FLAVORS, normalizeSapFlavor } from '#domain/sap/sap-flavor.constants.js';
 import { toNonEmptyString } from '#shared/utils/string.utils.js';
 
@@ -248,6 +249,10 @@ export class ProcessHubspotCreateQuotation {
       // intento. Es la MISMA función que usa el builder, no una segunda comprobación.
       if (context.sapFlavor === SAP_FLAVORS.S4) {
         resolveS4RequiredHeaderFields({ mappedDealFields: mappedDeal, salesDocumentConfig });
+        assertS4QuotationValidity({
+          mappedDealFields: mappedDeal,
+          validityCheck: salesDocumentConfig.validityCheck,
+        });
       }
 
       // Misma precedencia mapeo -> default que aplica el builder, resuelta por la misma

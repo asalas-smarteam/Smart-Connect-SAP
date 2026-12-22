@@ -1,5 +1,10 @@
 // src/domain/business-partners/s4-business-partner-payload.service.js
 import { expandS4ODataKeys } from '#domain/sap/s4-odata-payload.service.js';
+import {
+  assertS4AllowedValues,
+  resolveS4FiscalClassification,
+  splitS4OrganizationName,
+} from '#domain/business-partners/s4-business-partner-rules.service.js';
 import { PermanentWebhookError } from '#shared/errors/index.js';
 import { toNonEmptyString } from '#shared/utils/string.utils.js';
 
@@ -42,6 +47,14 @@ function resolvePersonNames(rest, readOnlyName) {
   return others.length > 0
     ? { firstName: first, lastName: others.join(' ') }
     : { firstName: null, lastName: first };
+}
+
+function organizationNameFields(name, creationConfig) {
+  const text = creationConfig?.uppercaseOrganizationName === true ? name.toUpperCase() : name;
+
+  return creationConfig?.splitOrganizationName === true
+    ? splitS4OrganizationName(text)
+    : { [WRITABLE_NAME_FIELD]: text };
 }
 
 function hasEntries(value) {
@@ -132,8 +145,31 @@ function mergeSalesAreaTax(...layers) {
   return merged;
 }
 
+// Applies the tax number type and, for exempt customers, tax classification 0. A null type removes
+// the field, so an organization that must not carry it never inherits it from the config layers.
+function applyFiscalClassification(customer, fiscal) {
+  if (!fiscal) {
+    return;
+  }
+
+  if (fiscal.taxNumberType) {
+    customer.TaxNumberType = fiscal.taxNumberType;
+  } else {
+    delete customer.TaxNumberType;
+  }
+
+  const [salesArea] = customer.to_CustomerSalesArea;
+  if (fiscal.exempt && Array.isArray(salesArea.to_SalesAreaTax)) {
+    salesArea.to_SalesAreaTax = salesArea.to_SalesAreaTax.map((entry) => ({
+      ...entry,
+      CustomerTaxClassification: '0',
+    }));
+  }
+}
+
 export function buildS4BusinessPartnerCreatePayload({
   mappedCompany,
+  company = null,
   creationConfig,
   salesArea,
   logger = null,
@@ -193,9 +229,7 @@ export function buildS4BusinessPartnerCreatePayload({
       ...channelOverlay.BusinessPartner,
       // Opt-in per tenant (literal boolean true). Only the writable organization name is
       // affected; OrganizationBPName2-4, person names and search terms are left as mapped.
-      [WRITABLE_NAME_FIELD]: creationConfig?.uppercaseOrganizationName === true
-        ? name.toUpperCase()
-        : name,
+      ...organizationNameFields(name, creationConfig),
     };
   }
 
@@ -259,6 +293,16 @@ export function buildS4BusinessPartnerCreatePayload({
     DistributionChannel: salesArea?.distributionChannel,
     Division: salesArea?.division,
   }];
+
+  assertS4AllowedValues({
+    salesArea: customer.to_CustomerSalesArea[0],
+    allowedValues: creationConfig?.allowedSalesAreaValues,
+  });
+  applyFiscalClassification(customer, resolveS4FiscalClassification({
+    company,
+    salesArea,
+    rule: creationConfig?.fiscalClassification,
+  }));
 
   payload.to_Customer = customer;
 
