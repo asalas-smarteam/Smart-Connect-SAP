@@ -50,6 +50,30 @@ export function resolveS4HeaderFieldValue(mappedDealFields, configValue, sapFiel
   return toNonEmptyString(mappedDealFields?.[sapField]) || toNonEmptyString(configValue);
 }
 
+// Configured quotation type when the deal mapping did not bring one. With the optional
+// `quotationTypeBySalesArea` table it is looked up by the sales area of the deal, most specific
+// first: "ORG/CHANNEL", then "CHANNEL", and finally the single `quotationType`. Without the table
+// (or without a match) the result is `quotationType`, exactly as before the table existed. The
+// organization and the channel are resolved like the header does: deal mapping first, then config.
+function resolveS4QuotationTypeDefault({ mappedDealFields, salesDocumentConfig }) {
+  const table = salesDocumentConfig?.quotationTypeBySalesArea;
+
+  if (table && typeof table === 'object') {
+    const organization = resolveS4HeaderFieldValue(
+      mappedDealFields, salesDocumentConfig?.salesOrganization, 'SalesOrganization'
+    )?.toUpperCase();
+    const channel = resolveS4HeaderFieldValue(
+      mappedDealFields, salesDocumentConfig?.distributionChannel, 'DistributionChannel'
+    );
+    const byArea = organization && channel ? table[`${organization}/${channel}`] : null;
+    const byChannel = channel ? table[channel] : null;
+
+    return toNonEmptyString(byArea) || toNonEmptyString(byChannel) || salesDocumentConfig?.quotationType;
+  }
+
+  return salesDocumentConfig?.quotationType;
+}
+
 // S/4 exige estos cuatro en toda oferta. La clave de configuración va al lado del campo de SAP
 // porque el caso de uso valida los cuatro ANTES de dar de alta al cliente y necesita la misma
 // tabla.
@@ -72,11 +96,10 @@ export function resolveS4RequiredHeaderFields({ mappedDealFields, salesDocumentC
   const resolved = {};
 
   for (const { sapField, configKey } of S4_REQUIRED_HEADER_FIELDS) {
-    const value = resolveS4HeaderFieldValue(
-      mappedDealFields,
-      salesDocumentConfig?.[configKey],
-      sapField
-    );
+    const configValue = sapField === 'SalesQuotationType'
+      ? resolveS4QuotationTypeDefault({ mappedDealFields, salesDocumentConfig })
+      : salesDocumentConfig?.[configKey];
+    const value = resolveS4HeaderFieldValue(mappedDealFields, configValue, sapField);
 
     if (!value) {
       throw new PermanentWebhookError(

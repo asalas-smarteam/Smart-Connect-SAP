@@ -197,6 +197,7 @@ Datos de cabecera que SAP S/4HANA exige en toda oferta de venta. Cada uno de los
 - `division`: División de productos (p.ej., `"00"` todas, `"01"` línea A). Forma parte de la clave de área de ventas. Combinados con `salesOrganization` y `distributionChannel` definen el área de ventas en S/4.
 - `salesPersonPartnerFunction`: Función de interlocutor (partner function) con la que viaja el vendedor en la oferta. Típicamente `"VE"` (vendedor / Account Executive). Su valor depende de cómo el cliente haya configurado sus roles en S/4.
 - `priceConditionType`: Tipo de condición de precio SAP. Normalmente `null`: si se deja nulo, S/4 valorizará la oferta con sus propios registros de condición de precios en lugar de que la integración le imponga un precio fijo.
+- `quotationTypeBySalesArea`: Tabla opcional con la clase de documento según el área de ventas, para tenants cuya clase cambia por sociedad o canal. Las claves son `"ORG/CANAL"` (p.ej. `"1000/20"`) o solo `"CANAL"` (p.ej. `"20"`), y el valor es la clase. Se normaliza quitando espacios y pasando la clave a mayúsculas; el canal NO se re-normaliza, así que `"2"` nunca coincide con `"02"`. Las entradas con clave o valor vacío se descartan. **Orden de resolución:** (1) la clase que traiga el mapeo del negocio (`SalesQuotationType`); (2) la entrada `"ORG/CANAL"`; (3) la entrada `"CANAL"`; (4) `quotationType`. La organización y el canal que se buscan son los del mismo negocio (mapeo primero, después esta configuración). **Ausente o vacía, todo queda como antes** (solo cuenta el mapeo del negocio y `quotationType`), por lo que no cambia ningún otro tenant. Solo se usa al **crear** la oferta: editarla (`updateQuotation`) no envía la clase, porque no se puede cambiar. Los códigos son del cliente y salen de su catálogo de clases de SAP, no de la integración. Para apagarla, quitar la clave.
 
 Solo aplica a SAP S/4HANA.
 
@@ -207,6 +208,14 @@ Solo aplica a SAP S/4HANA.
     "division": "00",
     "salesPersonPartnerFunction": "VE",
     "priceConditionType": null
+}}
+
+{ "key": "s4SalesDocument", "value": {
+    "quotationType": "ZQ01",
+    "salesOrganization": "1000",
+    "distributionChannel": "10",
+    "division": "00",
+    "quotationTypeBySalesArea": { "1000/20": "ZQ02", "2000/10": "ZQ03", "20": "ZQ04" }
 }}
 
 Detalle: s4BusinessPartnerCreation

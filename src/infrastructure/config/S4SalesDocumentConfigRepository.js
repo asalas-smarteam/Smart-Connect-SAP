@@ -216,6 +216,18 @@ function normalizeValidityCheck(raw) {
     : undefined;
 }
 
+// Optional table of quotation types by sales area. Keys are "ORG/CHANNEL" or "CHANNEL" (spaces
+// removed, upper case; the channel is not re-normalized, so "1" never matches "01"). Entries with
+// an empty key or value are dropped. Undefined when nothing valid is left: the config is then
+// identical to one without the table.
+function normalizeQuotationTypeBySalesArea(raw) {
+  const entries = Object.entries(toPlainObject(raw))
+    .map(([key, value]) => [key.replace(/\s+/g, '').toUpperCase(), toNonEmptyString(value)])
+    .filter(([key, value]) => key && value);
+
+  return entries.length > 0 ? Object.fromEntries(entries) : undefined;
+}
+
 function omitUndefined(value) {
   return Object.fromEntries(Object.entries(value).filter(([, entry]) => entry !== undefined));
 }
@@ -280,7 +292,10 @@ export class S4SalesDocumentConfigRepository {
         // fields a seller may change after creation. The current flow does not read it.
         editableHeaderFields: toFieldNameList(raw.editableHeaderFields),
         ...(freightCondition ? { freightCondition } : {}),
-        ...omitUndefined({ validityCheck: normalizeValidityCheck(raw.validityCheck) }),
+        ...omitUndefined({
+          validityCheck: normalizeValidityCheck(raw.validityCheck),
+          quotationTypeBySalesArea: normalizeQuotationTypeBySalesArea(raw.quotationTypeBySalesArea),
+        }),
       };
     } catch (error) {
       console.error('s4SalesDocument config read error:', error);
