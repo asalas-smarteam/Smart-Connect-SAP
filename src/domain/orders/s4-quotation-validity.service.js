@@ -1,25 +1,11 @@
 import { PermanentWebhookError } from '#shared/errors/index.js';
 import { toNonEmptyString } from '#shared/utils/string.utils.js';
+import { localDayIn } from './s4-local-day.service.js';
 
 const VALIDITY_FIELD = 'BindingPeriodValidityEndDate';
 
-// en-CA formats as YYYY-MM-DD, which compares correctly as text. A missing or unknown time zone is
-// a configuration mistake: it must end the event, not make Intl throw a RangeError that is retried.
 function todayIn(timeZone, now) {
-  const zone = toNonEmptyString(timeZone);
-
-  try {
-    if (!zone) {
-      throw new RangeError('empty time zone');
-    }
-    return new Intl.DateTimeFormat('en-CA', {
-      timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit',
-    }).format(now);
-  } catch {
-    throw new PermanentWebhookError(
-      `La zona horaria "${zone ?? ''}" de la configuración de validez de la cotización no es válida. Corrígela en la configuración de la integración.`
-    );
-  }
+  return localDayIn(timeZone, now, 'de la configuración de validez de la cotización');
 }
 
 function toDisplayDate(isoDay) {
