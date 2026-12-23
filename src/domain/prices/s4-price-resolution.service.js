@@ -7,6 +7,7 @@ export const PRICE_LIST_CONDITION_TABLES = Object.freeze(['502']);
 export const PRODUCT_DEFAULT_CONDITION_TABLES = Object.freeze(['501', '504']);
 
 export const S4_PRICE_SOURCES = Object.freeze({
+  CUSTOMER_PRICE: 'customerPrice',
   CUSTOMER_PRICE_LIST: 'customerPriceList',
   DEFAULT_PRICE_LIST: 'defaultPriceList',
   PRODUCT_DEFAULT: 'productDefault',
@@ -18,6 +19,17 @@ export const S4_PRICE_SOURCES = Object.freeze({
 function isUsable(candidate) {
   return candidate?.conditionIsDeleted !== true
     && normalizeNumber(candidate?.conditionRateValue, 0) > 0;
+}
+
+// Customer keys may come with or without leading zeros depending on the service.
+function toCustomerKey(value) {
+  return toNonEmptyString(value)?.replace(/^0+(?=.)/, '') ?? null;
+}
+
+// A price agreed with one customer is never valid for another one.
+function belongsTo(candidate, customer) {
+  const owner = toCustomerKey(candidate?.customer);
+  return owner === null || owner === toCustomerKey(customer);
 }
 
 function inTables(candidate, tables) {
@@ -48,8 +60,23 @@ function compareCandidates(dealCurrency) {
       }
     }
 
+    // Two prices in force at the same time: the one that started last is the current agreement.
+    const aStart = Date.parse(a?.validityStartDate ?? '') || 0;
+    const bStart = Date.parse(b?.validityStartDate ?? '') || 0;
+
+    if (aStart !== bStart) {
+      return bStart - aStart;
+    }
+
     return String(a?.conditionRecord ?? '').localeCompare(String(b?.conditionRecord ?? ''));
   };
+}
+
+// The customer's own price wins over any list, whatever condition table it lives in.
+function pickByCustomer(candidates, dealCurrency) {
+  return candidates
+    .filter((candidate) => toCustomerKey(candidate.customer))
+    .sort(compareCandidates(dealCurrency))[0] ?? null;
 }
 
 function pickByPriceList(candidates, priceListType, dealCurrency) {
@@ -101,16 +128,20 @@ function toUnitPrice(candidate) {
 // Devuelve el precio unitario SIN redondear: quien escribe en HubSpot redondea a 2 decimales.
 export function resolveS4PriceForMaterial({
   candidates = [],
+  customer = null,
   customerPriceListType = null,
   defaultPriceListType = null,
   dealCurrency = null,
 } = {}) {
-  const usable = (Array.isArray(candidates) ? candidates : []).filter(isUsable);
+  const usable = (Array.isArray(candidates) ? candidates : [])
+    .filter((candidate) => isUsable(candidate) && belongsTo(candidate, customer));
+  const general = usable.filter((candidate) => !toCustomerKey(candidate.customer));
   const wantedCurrency = toNonEmptyString(dealCurrency);
   const attempts = [
-    [pickByPriceList(usable, customerPriceListType, dealCurrency), S4_PRICE_SOURCES.CUSTOMER_PRICE_LIST],
-    [pickByPriceList(usable, defaultPriceListType, dealCurrency), S4_PRICE_SOURCES.DEFAULT_PRICE_LIST],
-    [pickProductDefault(usable, dealCurrency), S4_PRICE_SOURCES.PRODUCT_DEFAULT],
+    [pickByCustomer(usable, dealCurrency), S4_PRICE_SOURCES.CUSTOMER_PRICE],
+    [pickByPriceList(general, customerPriceListType, dealCurrency), S4_PRICE_SOURCES.CUSTOMER_PRICE_LIST],
+    [pickByPriceList(general, defaultPriceListType, dealCurrency), S4_PRICE_SOURCES.DEFAULT_PRICE_LIST],
+    [pickProductDefault(general, dealCurrency), S4_PRICE_SOURCES.PRODUCT_DEFAULT],
   ];
 
   for (const [candidate, source] of attempts) {

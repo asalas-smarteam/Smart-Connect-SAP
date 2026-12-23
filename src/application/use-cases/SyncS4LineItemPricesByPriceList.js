@@ -733,6 +733,7 @@ export class SyncS4LineItemPricesByPriceList {
 
         const resolved = resolveS4PriceForMaterial({
           candidates: candidatesByMaterial.get(itemCode),
+          customer,
           customerPriceListType,
           defaultPriceListType: areaDefaultPriceListType,
           dealCurrency,
