@@ -240,6 +240,16 @@ Opción `incotermCheck` (incoterm obligatorio en exportación): opcional y **apa
     "incotermCheck": { "enabled": true, "distributionChannels": ["20"], "exceptSalesOrganizations": ["2000", "3000"] }
 }}
 
+Opción `headerDates` (fechas de cabecera de la cotización): opcional y **apagada por defecto**; solo `"enabled": true` la enciende. Con ella encendida, al **crear** la cotización se envían además `SalesQuotationDate`, `PricingDate`, `BindingPeriodValidityStartDate` y `CustomerPurchaseOrderDate` con la fecha del día (formato `AAAA-MM-DDT00:00:00`). Algunos esquemas de precios de SAP no determinan la condición de precio de una cotización cuando esas fechas faltan. La fecha del día es la del calendario en la zona horaria `timeZone` (nombre IANA, p. ej. `"America/Costa_Rica"`), no la de UTC, que en la noche ya es la del día siguiente. `timeZone` es obligatoria y no tiene valor por defecto: si falta o no es válida, el evento falla con un mensaje claro en vez de mandar una fecha equivocada. Un valor que el mapeo del negocio ya traiga para alguno de esos campos se respeta. La fecha de entrega (`RequestedDeliveryDate`) y el fin de validez (`BindingPeriodValidityEndDate`) no cambian: siguen saliendo del mapeo del negocio (fecha de cierre). La **edición** de la cotización no usa esta opción. Con la clave apagada o ausente el cuerpo es idéntico al de siempre. Para apagarla, quitar la clave o poner `enabled` en `false`. Ejemplo (valores inventados):
+
+{ "key": "s4SalesDocument", "value": {
+    "quotationType": "ZQ01",
+    "salesOrganization": "1000",
+    "distributionChannel": "10",
+    "division": "00",
+    "headerDates": { "enabled": true, "timeZone": "America/Costa_Rica" }
+}}
+
 Detalle: s4BusinessPartnerCreation
 Controla cómo se arma el payload de creación del cliente (BusinessPartner, Customer) en SAP S/4HANA cuando el cliente no existe en el sistema. Los códigos de grupo, rol, sociedad, grupo de cuentas y lista de precios los define el equipo funcional de SAP del cliente, no la integración. Solo aplica a SAP S/4HANA.
 

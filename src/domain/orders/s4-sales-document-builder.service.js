@@ -1,4 +1,5 @@
 import { mapHubspotToSapFields } from './order-builder.service.js';
+import { localDayIn } from './s4-local-day.service.js';
 import { expandS4ODataKeys } from '#domain/sap/s4-odata-payload.service.js';
 import { parseS4WarehouseCode } from '#domain/warehouses/strategies/s4-plant-storage-location.strategy.js';
 import { PermanentWebhookError } from '#shared/errors/index.js';
@@ -200,6 +201,34 @@ export function buildS4QuotationItem({
   return item;
 }
 
+// Opt-in (s4SalesDocument.headerDates): header dates SAP needs to price a quotation, sent with the
+// calendar day of the customer's time zone (never UTC, which is already tomorrow in the evening).
+// A value the deal mapping already brings is kept. Delivery and validity end are not touched here:
+// they keep coming from the deal close date through the mapping.
+export const S4_HEADER_DATE_FIELDS = Object.freeze([
+  'SalesQuotationDate',
+  'PricingDate',
+  'BindingPeriodValidityStartDate',
+  'CustomerPurchaseOrderDate',
+]);
+
+function resolveS4HeaderDates({ payload, headerDates, now }) {
+  if (headerDates?.enabled !== true) {
+    return {};
+  }
+
+  const day = localDayIn(headerDates.timeZone, now, 'de la configuración de fechas de la cotización');
+  const dates = {};
+
+  for (const field of S4_HEADER_DATE_FIELDS) {
+    if (!toNonEmptyString(payload[field])) {
+      dates[field] = `${day}T00:00:00`;
+    }
+  }
+
+  return dates;
+}
+
 function buildItems({ lineItems, ...itemContext }) {
   const items = (Array.isArray(lineItems) ? lineItems : []).map((lineItem, index) => (
     buildS4QuotationItem({ lineItem, lineNum: (index + 1) * 10, ...itemContext })
@@ -252,6 +281,7 @@ export function buildS4QuotationPayload({
   salesPersonId = null,
   deal = null,
   logger = null,
+  now = new Date(),
 }) {
   const resolvedSoldToParty = toNonEmptyString(soldToParty);
 
@@ -285,6 +315,12 @@ export function buildS4QuotationPayload({
     SoldToParty: resolvedSoldToParty,
     to_Item,
   };
+
+  Object.assign(payload, resolveS4HeaderDates({
+    payload,
+    headerDates: salesDocumentConfig?.headerDates,
+    now,
+  }));
 
   const partnerFunction = toNonEmptyString(salesDocumentConfig?.salesPersonPartnerFunction);
   const personnel = toNonEmptyString(salesPersonId);
