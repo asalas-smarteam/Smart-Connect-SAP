@@ -36,6 +36,16 @@ function normalizeQuantity(value) {
   return normalized > 0 ? normalized : 1;
 }
 
+// Only with s4PriceList.preserveQuantity on: the quantity the seller typed, as is (0 and negative
+// included), so the quotation send can reject it. null when it is not a number: the line is then
+// written without touching its quantity.
+function readSellerQuantity(value) {
+  const text = String(value ?? '').trim();
+  const number = Number(text);
+
+  return text !== '' && Number.isFinite(number) ? number : null;
+}
+
 function roundCurrency(value) {
   return Math.round((normalizeNumber(value, 0) + Number.EPSILON) * 100) / 100;
 }
@@ -563,6 +573,8 @@ export class SyncS4LineItemPricesByPriceList {
     // Fuera del try: la nota del camino de error los necesita, y ahí ya no están en scope.
     let hubspotToken = null;
     let priceListClient = null;
+    // Set once the tenant config is read; the error path needs it to zero the lines the same way.
+    let preserveQuantity = false;
     let noteContext = {
       customer,
       newCustomer: isNewCustomer,
@@ -592,6 +604,7 @@ export class SyncS4LineItemPricesByPriceList {
       const missingSalesArea = !salesOrganization || !distributionChannel;
 
       const config = await this.credentialRepository.resolveS4PriceListConfig({ tenantModels });
+      preserveQuantity = config.preserveQuantity === true;
 
       // La tarifa de SAP NO se convierte de moneda, y toda esa decisión se apoya en que la
       // moneda quede registrada en alguna parte. `Currency` del line item enriquecido no lo lee
@@ -793,18 +806,24 @@ export class SyncS4LineItemPricesByPriceList {
           continue;
         }
 
-        const quantity = normalizeQuantity(lineItem?.quantity);
+        // Off (default): 0, negative or missing become 1, as always. On: the seller's value is kept
+        // and the HubSpot client does not write the quantity (`keepQuantity`); a 0 then reaches the
+        // quotation builder, which rejects it. The deal total never counts a negative quantity.
+        const sellerQuantity = preserveQuantity ? readSellerQuantity(lineItem?.quantity) : null;
+        const quantity = preserveQuantity ? (sellerQuantity ?? 1) : normalizeQuantity(lineItem?.quantity);
+        const totalQuantity = preserveQuantity ? Math.max(quantity, 0) : quantity;
         const price = roundCurrency(resolved.price);
 
         enrichedLineItems.push({
           id,
           itemCode,
           quantity,
+          ...(preserveQuantity ? { keepQuantity: true } : {}),
           Price: price,
           // La moneda es la de la condición en SAP y NO se convierte: no hay API de tipos de
           // cambio activada, y un tipo de cambio propio genera diferencias contra la factura.
           Currency: resolved.currency,
-          lineTotal: roundCurrency(quantity * price),
+          lineTotal: roundCurrency(totalQuantity * price),
           priceListType: resolved.priceListType,
           priceSource: resolved.source,
           conditionRecord: resolved.conditionRecord,
@@ -1021,7 +1040,8 @@ export class SyncS4LineItemPricesByPriceList {
           .map((lineItem) => ({
             id: toNonEmptyString(lineItem.id),
             itemCode: toNonEmptyString(lineItem?.itemCode),
-            quantity: normalizeQuantity(lineItem?.quantity),
+            quantity: preserveQuantity ? (readSellerQuantity(lineItem?.quantity) ?? 1) : normalizeQuantity(lineItem?.quantity),
+            ...(preserveQuantity ? { keepQuantity: true } : {}),
             Price: 0,
             lineTotal: 0,
             omitDiscount: true,

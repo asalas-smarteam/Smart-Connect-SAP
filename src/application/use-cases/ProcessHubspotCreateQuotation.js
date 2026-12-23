@@ -27,6 +27,7 @@ import {
   resolveS4RequiredHeaderFields,
 } from '#domain/orders/s4-sales-document-builder.service.js';
 import { assertS4QuotationValidity } from '#domain/orders/s4-quotation-validity.service.js';
+import { assertS4ExportIncoterm } from '#domain/orders/s4-export-incoterm.service.js';
 import { SAP_FLAVORS, normalizeSapFlavor } from '#domain/sap/sap-flavor.constants.js';
 import { toNonEmptyString } from '#shared/utils/string.utils.js';
 
@@ -248,10 +249,20 @@ export class ProcessHubspotCreateQuotation {
       // fallaba, con un error permanente y sin reintento, dejando un cliente huérfano por
       // intento. Es la MISMA función que usa el builder, no una segunda comprobación.
       if (context.sapFlavor === SAP_FLAVORS.S4) {
-        resolveS4RequiredHeaderFields({ mappedDealFields: mappedDeal, salesDocumentConfig });
+        const requiredHeaderFields = resolveS4RequiredHeaderFields({
+          mappedDealFields: mappedDeal,
+          salesDocumentConfig,
+        });
         assertS4QuotationValidity({
           mappedDealFields: mappedDeal,
           validityCheck: salesDocumentConfig.validityCheck,
+        });
+        // Opt-in: still before the customer is created or extended and before SAP is called.
+        assertS4ExportIncoterm({
+          mappedDealFields: mappedDeal,
+          incotermCheck: salesDocumentConfig.incotermCheck,
+          salesOrganization: requiredHeaderFields.SalesOrganization,
+          distributionChannel: requiredHeaderFields.DistributionChannel,
         });
       }
 

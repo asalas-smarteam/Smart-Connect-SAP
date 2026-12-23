@@ -63,7 +63,12 @@ function buildHubspotBatchPayload(enrichedLineItems) {
               [lineItem.originalPriceTargetProperty]: String(roundCurrency(lineItem.originalPrice ?? 0)),
             }
             : {}),
-          quantity: String(normalizeQuantity(lineItem.quantity ?? lineItem.Quantity)),
+          // `keepQuantity` is set only by the S/4 recalculation when the tenant turned on
+          // s4PriceList.preserveQuantity: the seller's quantity is not written, so it is not
+          // changed. Every other caller (SAP B1 included) never sets it and keeps the old rule.
+          ...(lineItem.keepQuantity === true
+            ? {}
+            : { quantity: String(normalizeQuantity(lineItem.quantity ?? lineItem.Quantity)) }),
           ...buildDiscountProperties(lineItem, taxRateGroupId),
           ...(taxRateGroupId ? { hs_tax_rate_group_id: taxRateGroupId } : {}),
           ...(lineItem.warehouseStockProperties || {}),

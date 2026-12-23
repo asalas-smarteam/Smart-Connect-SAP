@@ -40,6 +40,7 @@ describe('TenantLineItemPriceConfigRepository.resolveS4PriceListConfig', () => {
       currencyProperty: 'moneda_precio_sap',
       priceSourceProperty: 'origen_precio_sap',
       customerPrice: false,
+      preserveQuantity: false,
     });
   });
 
