@@ -733,9 +733,11 @@ export class SyncS4LineItemPricesByPriceList {
 
         const resolved = resolveS4PriceForMaterial({
           candidates: candidatesByMaterial.get(itemCode),
+          customer,
           customerPriceListType,
           defaultPriceListType: areaDefaultPriceListType,
           dealCurrency,
+          customerPrice: config.customerPrice === true,
         });
 
         // El campo `price` del line item NO lleva moneda propia: hereda la del negocio. Escribir

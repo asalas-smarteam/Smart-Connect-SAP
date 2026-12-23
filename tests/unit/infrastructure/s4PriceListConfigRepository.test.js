@@ -39,7 +39,21 @@ describe('TenantLineItemPriceConfigRepository.resolveS4PriceListConfig', () => {
       priceListProperty: 'lista_de_precios_sap',
       currencyProperty: 'moneda_precio_sap',
       priceSourceProperty: 'origen_precio_sap',
+      customerPrice: false,
     });
+  });
+
+  it('keeps the per-customer price off unless customerPrice.enabled is exactly true', async () => {
+    const resolveWith = async (customerPrice) => (await repository.resolveS4PriceListConfig({
+      tenantModels: buildTenantModels({ defaultPriceListType: 'ZC', ...(customerPrice === undefined ? {} : { customerPrice }) }),
+    })).customerPrice;
+
+    expect(await resolveWith(undefined)).toBe(false);
+    expect(await resolveWith({})).toBe(false);
+    expect(await resolveWith({ enabled: false })).toBe(false);
+    expect(await resolveWith({ enabled: 'true' })).toBe(false);
+    expect(await resolveWith(true)).toBe(false);
+    expect(await resolveWith({ enabled: true })).toBe(true);
   });
 
   // El área de ventas ahora la declara el negocio de HubSpot, no la config: si un documento viejo

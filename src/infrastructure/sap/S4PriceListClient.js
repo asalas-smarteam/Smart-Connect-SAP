@@ -22,6 +22,8 @@ export const CONDITION_VALIDITY_SELECT = [
   'ConditionType',
   // PriceListType vive SOLO acá, no en el registro de condición: es la mitad del join.
   'PriceListType',
+  // Owner of a price agreed with one customer; empty on general prices.
+  'Customer',
   'Material',
   'SalesOrganization',
   'DistributionChannel',
@@ -113,6 +115,8 @@ function toCandidate(validityRow, recordRow) {
     conditionRecord: toNonEmptyString(validityRow.ConditionRecord),
     conditionTable: toNonEmptyString(recordRow.ConditionTable),
     priceListType: toNonEmptyString(validityRow.PriceListType),
+    customer: toNonEmptyString(validityRow.Customer),
+    validityStartDate: validityRow.ConditionValidityStartDate ?? null,
     material: toNonEmptyString(validityRow.Material),
     conditionRateValue: normalizeNumber(recordRow.ConditionRateValue, 0),
     conditionCurrency: toNonEmptyString(recordRow.ConditionCurrency),
