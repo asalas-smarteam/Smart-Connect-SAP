@@ -115,6 +115,16 @@ Precios de line items para tenants S/4 (`sapFlavor: "S4"`). Solo la usa el webho
 - `currencyProperty`: propiedad del line item donde se escribe la moneda de la tarifa de SAP. Opcional pero muy recomendada: la tarifa no se convierte, viene en la moneda de la condición. Si falta, cada corrida deja un warning en el log, porque sin ella la moneda no queda registrada en ninguna parte del CRM.
 - `priceSourceProperty`: propiedad del line item donde se escribe el ORIGEN del precio: `customerPriceList` (la lista del área de ventas del cliente), `defaultPriceList` (`defaultPriceListType`) o `productDefault` (tablas 501/504). Opcional. Distingue los tres casos que la etiqueta de lista sola no separa, porque la lista del cliente y la de config pueden ser la misma.
 
+- `customerPrice`: precio por cliente. Opcional y **apagado por defecto**: solo `{ "enabled": true }` lo enciende (cualquier otro valor, o la clave ausente, lo deja apagado). Apagado, los precios se resuelven exactamente como antes de que existiera la opción: se ignora a quién pertenece cada registro de condición y, ante empate, gana el `ConditionRecord` menor. Encendido: (1) el precio propio del cliente (registro de condición con ese cliente, en cualquier tabla) gana sobre cualquier lista; (2) después la lista del cliente, la lista por defecto y el precio general (sin cliente); (3) el precio de OTRO cliente no se usa nunca, de modo que un cliente sin precio propio, de lista ni general queda sin precio; (4) entre dos precios vigentes en la misma moneda gana el que empezó después (`ConditionValidityStartDate`) y luego el `ConditionRecord` menor, y este criterio aplica a todos los niveles, no solo al precio por cliente. Con la opción encendida, `priceSourceProperty` puede traer además el valor `customerPrice`. Es por tenant: no cambia nada en los demás. Para apagarla, poner `enabled` en `false` o quitar la clave.
+
+```json
+{ "key": "s4PriceList", "value": {
+    "conditionType": "ZPR0",
+    "defaultPriceListType": "ZC",
+    "customerPrice": { "enabled": true }
+}}
+```
+
 Nota sobre el `amount` del negocio: si las líneas valorizadas quedan con tarifas en más de una moneda, el `amount` del deal NO se escribe (sumar USD con DOP no da un número correcto en ninguna de las dos). Las líneas sí se actualizan, queda un warning con el detalle y la respuesta trae `meta.dealUpdated: false` con el motivo.
 
 Nota sobre la moneda de la línea: el campo `price` del line item no lleva moneda propia, hereda la del negocio. Si la condición de SAP está en otra moneda que `deal_currency_code`, la línea se **saltea** (escribir ahí una tarifa en DOP dentro de un negocio en USD es un precio silenciosamente equivocado) y el motivo queda en la nota. Cuando un material tiene condiciones en varias monedas, gana la que coincide con la del negocio; si ninguna coincide, gana el `ConditionRecord` menor, para que el resultado sea reproducible entre corridas.

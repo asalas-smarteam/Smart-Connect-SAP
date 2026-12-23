@@ -737,6 +737,7 @@ export class SyncS4LineItemPricesByPriceList {
           customerPriceListType,
           defaultPriceListType: areaDefaultPriceListType,
           dealCurrency,
+          customerPrice: config.customerPrice === true,
         });
 
         // El campo `price` del line item NO lleva moneda propia: hereda la del negocio. Escribir

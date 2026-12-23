@@ -47,7 +47,7 @@ function inTables(candidate, tables) {
 // es cosmético: es el que hace determinista el caso en que NINGÚN candidato tiene la moneda del
 // negocio, que es justo cuando el precio se va a escribir en una moneda equivocada y hay que
 // poder reconstruir cuál se eligió.
-function compareCandidates(dealCurrency) {
+function compareCandidates(dealCurrency, { byStartDate = false } = {}) {
   const wanted = toNonEmptyString(dealCurrency);
 
   return (a, b) => {
@@ -60,12 +60,15 @@ function compareCandidates(dealCurrency) {
       }
     }
 
-    // Two prices in force at the same time: the one that started last is the current agreement.
-    const aStart = Date.parse(a?.validityStartDate ?? '') || 0;
-    const bStart = Date.parse(b?.validityStartDate ?? '') || 0;
+    // Only with the per-customer price option on: two prices in force at the same time, the one
+    // that started last is the current agreement. Off, the order is the one used before the option.
+    if (byStartDate) {
+      const aStart = Date.parse(a?.validityStartDate ?? '') || 0;
+      const bStart = Date.parse(b?.validityStartDate ?? '') || 0;
 
-    if (aStart !== bStart) {
-      return bStart - aStart;
+      if (aStart !== bStart) {
+        return bStart - aStart;
+      }
     }
 
     return String(a?.conditionRecord ?? '').localeCompare(String(b?.conditionRecord ?? ''));
@@ -76,10 +79,10 @@ function compareCandidates(dealCurrency) {
 function pickByCustomer(candidates, dealCurrency) {
   return candidates
     .filter((candidate) => toCustomerKey(candidate.customer))
-    .sort(compareCandidates(dealCurrency))[0] ?? null;
+    .sort(compareCandidates(dealCurrency, { byStartDate: true }))[0] ?? null;
 }
 
-function pickByPriceList(candidates, priceListType, dealCurrency) {
+function pickByPriceList(candidates, priceListType, dealCurrency, order) {
   const wanted = toNonEmptyString(priceListType);
 
   if (!wanted) {
@@ -89,7 +92,7 @@ function pickByPriceList(candidates, priceListType, dealCurrency) {
   return candidates
     .filter((candidate) => inTables(candidate, PRICE_LIST_CONDITION_TABLES)
       && toNonEmptyString(candidate.priceListType) === wanted)
-    .sort(compareCandidates(dealCurrency))[0] ?? null;
+    .sort(compareCandidates(dealCurrency, order))[0] ?? null;
 }
 
 // Un material puede tener default de producto en la 501 Y en la 504 con tarifas distintas. Con
@@ -100,12 +103,12 @@ function pickByPriceList(candidates, priceListType, dealCurrency) {
 // y no el de la respuesta.
 // La prioridad de tablas (501 antes que 504) queda POR ENCIMA del desempate por moneda: el orden
 // de las tablas es una decisión tomada, la moneda sólo desempata dentro de una misma tabla.
-function pickProductDefault(candidates, dealCurrency) {
+function pickProductDefault(candidates, dealCurrency, order) {
   for (const table of PRODUCT_DEFAULT_CONDITION_TABLES) {
     const match = candidates
       .filter((candidate) => inTables(candidate, [table])
         && !toNonEmptyString(candidate.priceListType))
-      .sort(compareCandidates(dealCurrency))[0];
+      .sort(compareCandidates(dealCurrency, order))[0];
 
     if (match) {
       return match;
@@ -126,22 +129,32 @@ function toUnitPrice(candidate) {
 }
 
 // Devuelve el precio unitario SIN redondear: quien escribe en HubSpot redondea a 2 decimales.
+//
+// `customerPrice` (s4PriceList.customerPrice.enabled) is opt-in per tenant. Off, the candidates
+// are resolved as before the option existed: the owner of a condition record is ignored and the
+// start date is not a tie-break. On, a customer's own price wins and another customer's price is
+// never used.
 export function resolveS4PriceForMaterial({
   candidates = [],
   customer = null,
   customerPriceListType = null,
   defaultPriceListType = null,
   dealCurrency = null,
+  customerPrice = false,
 } = {}) {
+  const useCustomerPrice = customerPrice === true;
   const usable = (Array.isArray(candidates) ? candidates : [])
-    .filter((candidate) => isUsable(candidate) && belongsTo(candidate, customer));
-  const general = usable.filter((candidate) => !toCustomerKey(candidate.customer));
+    .filter((candidate) => isUsable(candidate) && (!useCustomerPrice || belongsTo(candidate, customer)));
+  const general = useCustomerPrice
+    ? usable.filter((candidate) => !toCustomerKey(candidate.customer))
+    : usable;
+  const order = { byStartDate: useCustomerPrice };
   const wantedCurrency = toNonEmptyString(dealCurrency);
   const attempts = [
-    [pickByCustomer(usable, dealCurrency), S4_PRICE_SOURCES.CUSTOMER_PRICE],
-    [pickByPriceList(general, customerPriceListType, dealCurrency), S4_PRICE_SOURCES.CUSTOMER_PRICE_LIST],
-    [pickByPriceList(general, defaultPriceListType, dealCurrency), S4_PRICE_SOURCES.DEFAULT_PRICE_LIST],
-    [pickProductDefault(general, dealCurrency), S4_PRICE_SOURCES.PRODUCT_DEFAULT],
+    [useCustomerPrice ? pickByCustomer(usable, dealCurrency) : null, S4_PRICE_SOURCES.CUSTOMER_PRICE],
+    [pickByPriceList(general, customerPriceListType, dealCurrency, order), S4_PRICE_SOURCES.CUSTOMER_PRICE_LIST],
+    [pickByPriceList(general, defaultPriceListType, dealCurrency, order), S4_PRICE_SOURCES.DEFAULT_PRICE_LIST],
+    [pickProductDefault(general, dealCurrency, order), S4_PRICE_SOURCES.PRODUCT_DEFAULT],
   ];
 
   for (const [candidate, source] of attempts) {

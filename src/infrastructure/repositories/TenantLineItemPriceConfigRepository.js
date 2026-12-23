@@ -180,6 +180,8 @@ export class TenantLineItemPriceConfigRepository {
       priceListProperty: toNonEmptyString(value.priceListProperty),
       currencyProperty: toNonEmptyString(value.currencyProperty),
       priceSourceProperty: toNonEmptyString(value.priceSourceProperty),
+      // Opt-in per tenant: only an explicit `customerPrice.enabled: true` turns it on.
+      customerPrice: value.customerPrice?.enabled === true,
     };
   }
 

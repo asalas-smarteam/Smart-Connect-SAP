@@ -110,6 +110,57 @@ describe('SyncS4LineItemPricesByPriceList', () => {
     );
   });
 
+  describe('per-customer price option', () => {
+    const baseConfig = {
+      conditionType: 'ZPR0',
+      defaultPriceListType: 'ZA',
+      defaultPriceListBySalesArea: {},
+      priceListProperty: 'lista_de_precios_sap',
+      currencyProperty: 'moneda_precio_sap',
+      priceSourceProperty: 'origen_precio_sap',
+    };
+    // A price agreed with customer 105049 (table 504) next to the list price of its price list.
+    const withCustomerPrice = [
+      ...CANDIDATES_80000017,
+      {
+        conditionRecord: '0000500001',
+        conditionTable: '504',
+        priceListType: null,
+        customer: '0000105049',
+        validityStartDate: '2026-01-01T00:00:00.000Z',
+        material: '80000017',
+        conditionRateValue: 9,
+        conditionCurrency: 'USD',
+        conditionQuantity: 1,
+        conditionQuantityUnit: 'KG',
+        conditionIsDeleted: false,
+      },
+    ];
+    const run = async (config) => {
+      const { useCase } = buildDeps({ config, candidatesByMaterial: { 80000017: withCustomerPrice } });
+
+      return useCase.execute(
+        { dealId: '77', customer: '105049', salesOrganization: 'FQCR', distributionChannel: '01', lineItems: [{ id: '1', itemCode: '80000017', quantity: 1 }] },
+        CONTEXT
+      );
+    };
+
+    it.each([
+      ['unset', baseConfig],
+      ['false', { ...baseConfig, customerPrice: false }],
+    ])('keeps the previous prices when the option is %s', async (_label, config) => {
+      const result = await run(config);
+
+      expect(result.data.lineItems[0]).toMatchObject({ Price: 1.28, priceSource: 'customerPriceList' });
+    });
+
+    it('uses the price agreed with the customer when the option is on', async () => {
+      const result = await run({ ...baseConfig, customerPrice: true });
+
+      expect(result.data.lineItems[0]).toMatchObject({ Price: 9, priceSource: 'customerPrice' });
+    });
+  });
+
   it('consulta el área de ventas que declara el negocio, no todas las del cliente', async () => {
     const { useCase, priceListClient } = buildDeps();
 
