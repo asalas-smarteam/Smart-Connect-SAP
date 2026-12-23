@@ -165,8 +165,12 @@ function normalizeTaxIdValidation(raw) {
 function normalizeDuplicateCheck(raw) {
   const byTaxNumber = raw?.byTaxNumber === true;
   const byName = raw?.byName === true;
+  // Only makes sense with byTaxNumber: it decides what to do with the customer that search found.
+  const rejectLinkedElsewhere = byTaxNumber && raw?.rejectLinkedElsewhere === true;
 
-  return byTaxNumber || byName ? { byTaxNumber, byName } : undefined;
+  return byTaxNumber || byName
+    ? { byTaxNumber, byName, ...(rejectLinkedElsewhere ? { rejectLinkedElsewhere } : {}) }
+    : undefined;
 }
 
 function normalizeAllowedSalesAreaValues(raw) {

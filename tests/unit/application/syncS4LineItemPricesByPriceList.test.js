@@ -773,6 +773,55 @@ describe('SyncS4LineItemPricesByPriceList', () => {
       expect(notifyLineItemPriceOutcome.mock.calls[0][0].body).toContain('ZD');
     });
 
+    it('uses the list chosen on the company and says so in the note', async () => {
+      const { useCase, priceListClient, notifyLineItemPriceOutcome } = buildDeps({
+        config: NEW_CUSTOMER_CONFIG,
+        candidatesByMaterial: NEW_CUSTOMER_CANDIDATES,
+      });
+
+      const result = await useCase.execute(
+        { ...NEW_CUSTOMER_PAYLOAD, newCustomerPriceListType: 'ZA' }, CONTEXT
+      );
+      const { body } = notifyLineItemPriceOutcome.mock.calls[0][0];
+
+      expect(priceListClient.fetchCustomerSalesAreas).not.toHaveBeenCalled();
+      expect(result.data.priceListType).toBe('ZA');
+      expect(result.data.lineItems[0]).toEqual(expect.objectContaining({
+        Price: 9.99, priceSource: 'customerPriceList',
+      }));
+      expect(body).toContain('lista ZA, elegida en la empresa');
+      expect(body).toContain('lista por defecto ZD');
+    });
+
+    it('falls back to the area default when the chosen list has no price', async () => {
+      const { useCase } = buildDeps({
+        config: NEW_CUSTOMER_CONFIG,
+        candidatesByMaterial: NEW_CUSTOMER_CANDIDATES,
+      });
+
+      const result = await useCase.execute(
+        { ...NEW_CUSTOMER_PAYLOAD, newCustomerPriceListType: 'ZV' }, CONTEXT
+      );
+
+      expect(result.data.lineItems[0]).toEqual(expect.objectContaining({
+        Price: 2.05, priceSource: 'defaultPriceList',
+      }));
+    });
+
+    it('ignores the company list when the customer already exists in SAP', async () => {
+      const { useCase } = buildDeps();
+      const payload = {
+        dealId: '77', customer: '105049', salesOrganization: 'FQCR', distributionChannel: '01',
+        lineItems: [{ id: '1', itemCode: '80000017', quantity: 1 }],
+      };
+      const expected = await useCase.execute(payload, CONTEXT);
+      const result = await buildDeps().useCase.execute(
+        { ...payload, newCustomerPriceListType: 'ZA' }, CONTEXT
+      );
+
+      expect(result.data).toEqual(expected.data);
+    });
+
     it('sin la marca, un customer vacío sigue fallando', async () => {
       const { useCase, priceListClient } = buildDeps();
 
@@ -1194,5 +1243,40 @@ describe('SyncS4LineItemPricesByPriceList', () => {
       const zeroed = hubspotPriceClient.updateLineItems.mock.calls[0][0].enrichedLineItems;
       zeroed.forEach((item) => expect(item).not.toHaveProperty('warehouseStockProperties'));
     });
+  });
+
+  const FINAL_OUTCOMES = [
+    ['the customer is not in the sales area', { salesAreas: [] }, {}],
+    ['the deal has no sales area', {}, { salesOrganization: null }],
+    ['SAP has no price', { candidatesByMaterial: {} }, {}],
+  ];
+  const FINAL_CONFIG = {
+    conditionType: 'ZPR0', defaultPriceListType: 'ZA', defaultPriceListBySalesArea: {},
+    currencyProperty: 'moneda_precio_sap',
+  };
+  const runToError = async (deps, payload = {}) => buildDeps(deps).useCase.execute(
+    { dealId: '77', customer: '105049', salesOrganization: 'FQCR', distributionChannel: '01', lineItems: [{ id: '1', itemCode: '80000017', quantity: 1 }], ...payload },
+    CONTEXT
+  ).then(() => { throw new Error('expected a failure'); }, (caught) => caught);
+
+  it.each(FINAL_OUTCOMES)('stops the redelivery when it is switched on and %s', async (_name, deps, payload) => {
+    const error = await runToError({ ...deps, config: { ...FINAL_CONFIG, skipFinalRedelivery: true } }, payload);
+    expect(error.finalOutcome).toBe(true);
+    expect(error.skipRedelivery).toBe(true);
+  });
+
+  it.each(FINAL_OUTCOMES)('keeps the redelivery when it is switched off and %s', async (_name, deps, payload) => {
+    const error = await runToError({ ...deps, config: FINAL_CONFIG }, payload);
+    expect(error.finalOutcome).toBe(true);
+    expect(error.skipRedelivery).toBeUndefined();
+  });
+
+  it('keeps the redelivery of a HubSpot failure when it is switched on', async () => {
+    const error = await runToError({
+      config: { ...FINAL_CONFIG, skipFinalRedelivery: true },
+      updateLineItems: jest.fn(async () => { throw new Error('HubSpot 502'); }),
+    });
+    expect(error.message).toBe('HubSpot 502');
+    expect(error.skipRedelivery).toBeUndefined();
   });
 });

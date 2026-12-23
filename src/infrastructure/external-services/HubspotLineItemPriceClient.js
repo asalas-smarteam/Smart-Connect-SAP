@@ -57,7 +57,10 @@ function buildHubspotBatchPayload(enrichedLineItems) {
       return {
         id: String(lineItem.id),
         properties: {
-          price: String(roundCurrency(lineItem.Price ?? 0)),
+          // keepPrice: the seller typed this price, so it is not sent back (rounding would change it).
+          ...(lineItem.keepPrice === true
+            ? {}
+            : { price: String(roundCurrency(lineItem.Price ?? 0)) }),
           ...(toNonEmptyString(lineItem.originalPriceTargetProperty)
             ? {
               [lineItem.originalPriceTargetProperty]: String(roundCurrency(lineItem.originalPrice ?? 0)),

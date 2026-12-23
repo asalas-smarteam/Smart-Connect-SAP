@@ -156,6 +156,13 @@ export class S4DocumentBusinessPartnerResolver {
       creationConfig,
       salesArea,
       category: contactIsBusinessPartner ? 'person' : 'organization',
+      assertNotLinkedElsewhere: (sapId) => this.assertNotLinkedElsewhere({
+        sapId,
+        recordId: contactIsBusinessPartner ? payload?.contact?.hs_object_id : payload?.company?.hs_object_id,
+        isContact: contactIsBusinessPartner,
+        tenantModels,
+        hubspotCredentials,
+      }),
     });
 
     auditTrail.payload_SAP.businessPartner = businessPartnerResult.requestPayload;
@@ -235,6 +242,32 @@ export class S4DocumentBusinessPartnerResolver {
     };
   }
 
+  // The tax number of this record belongs to a SAP customer that another HubSpot record already
+  // uses: it is a duplicate in HubSpot, so the seller is told which record to use. The same record
+  // is not a duplicate of itself (two deals of a new customer sent at the same time).
+  async assertNotLinkedElsewhere({ sapId, recordId, isContact, tenantModels, hubspotCredentials }) {
+    const ownId = toNonEmptyString(recordId);
+
+    if (!ownId) {
+      this.logger?.warn?.({
+        msg: 'S/4 business partner: HubSpot duplicate not checked, the record has no hs_object_id',
+        sapId,
+      });
+      return;
+    }
+
+    const token = await this.hubspotWebhookAdapter.getAccessToken({ tenantModels, hubspotCredentials });
+    const linked = await this.hubspotWebhookAdapter.findRecordBySapId({ token, sapId, isContact });
+
+    if (linked && linked.id !== ownId) {
+      const kind = isContact ? 'El contacto' : 'La empresa';
+      const name = linked.name ? `"${linked.name}"` : linked.id;
+      throw new PermanentWebhookError(
+        `${kind} ${name} ya existe en HubSpot con el mismo número de identificación fiscal y es el cliente ${sapId} de SAP. No se creó el cliente ni la cotización: usa ese registro en el negocio.`
+      );
+    }
+  }
+
   async resolveBusinessPartner({
     mappedCompany,
     company = null,
@@ -242,6 +275,7 @@ export class S4DocumentBusinessPartnerResolver {
     creationConfig,
     salesArea,
     category = 'organization',
+    assertNotLinkedElsewhere = null,
   }) {
     const primaryField = toNonEmptyString(defaultFindSAP) || BUSINESS_PARTNER_KEY_FIELD;
     const primaryValue = toNonEmptyString(mappedCompany?.[primaryField]);
@@ -296,6 +330,10 @@ export class S4DocumentBusinessPartnerResolver {
       const owner = await this.duplicateFinder.findByTaxNumber(tax);
 
       if (owner) {
+        if (duplicateCheck.rejectLinkedElsewhere === true) {
+          await assertNotLinkedElsewhere?.(owner);
+        }
+
         return this.buildFoundResult({
           found: { BusinessPartner: owner }, matchedBy: 'BPTaxNumber', salesArea, creationConfig, category,
         });

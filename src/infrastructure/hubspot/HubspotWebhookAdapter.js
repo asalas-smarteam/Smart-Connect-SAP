@@ -35,6 +35,30 @@ export class HubspotWebhookAdapter {
     return { token, hubspotCredentials };
   }
 
+  // The HubSpot record already linked to that SAP customer, or null.
+  async findRecordBySapId({ token, sapId, isContact = false }) {
+    const record = isContact
+      ? await hubspotClient.findContactByProperty(token, 'idsap', sapId, {
+        properties: ['firstname', 'lastname', 'idsap'],
+      })
+      : await hubspotClient.findCompanyByProperty(token, 'idsap', sapId, {
+        properties: ['name', 'idsap'],
+      });
+    const id = toNonEmptyString(record?.id);
+
+    if (!id) {
+      return null;
+    }
+
+    const { name, firstname, lastname } = record.properties ?? {};
+
+    return {
+      id,
+      name: toNonEmptyString(name)
+        ?? toNonEmptyString([firstname, lastname].filter(Boolean).join(' ')),
+    };
+  }
+
   async updateBusinessPartnerIds({
     token,
     payload,

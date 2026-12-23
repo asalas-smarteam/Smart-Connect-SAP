@@ -72,9 +72,17 @@ function buildCustomerSalesAreasLine(customerSalesAreas) {
 
 // Cliente sin idsap: el asesor tiene que saber que el precio NO es el de un cliente de SAP sino
 // el de la lista por defecto del área, y que se recalculará cuando el cliente exista.
-function buildNewCustomerLine({ salesArea, priceListType }) {
+function buildNewCustomerLine({ salesArea, priceListType, fallbackPriceListType }) {
   const list = toNonEmptyString(priceListType);
   const area = salesArea ? ` del área de ventas ${escapeHtml(describeSalesArea(salesArea))}` : '';
+  const fallback = toNonEmptyString(fallbackPriceListType);
+
+  // Only set when the list was chosen on the HubSpot company.
+  if (list && fallback) {
+    return '<p>El cliente de este negocio todavía no tiene código SAP (cliente nuevo): los precios'
+      + ` salen de la lista ${escapeHtml(list)}, elegida en la empresa. Un producto sin precio en esa`
+      + ` lista usa la lista por defecto ${escapeHtml(fallback)}${area}.</p>`;
+  }
 
   return '<p>El cliente de este negocio todavía no tiene código SAP (cliente nuevo): los precios'
     + ` salen de la lista de precios por defecto${list ? ` ${escapeHtml(list)}` : ''}${area}.</p>`;
@@ -107,7 +115,9 @@ export function buildLineItemPriceNoteBody({
   fatalErrorMessage = null,
   reasonCode = null,
   customerSalesAreas = [],
+  fallbackPriceListType = null,
   newCustomer = false,
+  manualPriceCount = 0,
 } = {}) {
   const skipped = Array.isArray(skippedLineItems) ? skippedLineItems : [];
   const fatal = toNonEmptyString(fatalErrorMessage);
@@ -119,7 +129,9 @@ export function buildLineItemPriceNoteBody({
   }
 
   const context = buildContextLine({ customer, salesArea, priceListType });
-  const newCustomerLine = newCustomer ? buildNewCustomerLine({ salesArea, priceListType }) : '';
+  const newCustomerLine = newCustomer
+    ? buildNewCustomerLine({ salesArea, priceListType, fallbackPriceListType })
+    : '';
 
   // El negocio no trae organización o canal. Los precios NO se tocaron (sin área no se consultó
   // nada en SAP), así que la nota no puede afirmar nada sobre las líneas: sólo pide el campo.
@@ -137,7 +149,10 @@ export function buildLineItemPriceNoteBody({
     return '<p><strong>Precios de SAP: el cliente no está registrado en esta área de ventas</strong></p>'
       + context
       + buildCustomerSalesAreasLine(customerSalesAreas)
-      + '<p>Los precios de las líneas se pusieron en 0. Corregí la organización de ventas del'
+      + (manualPriceCount > 0
+        ? `<p>${manualPriceCount} de las líneas conservan el precio escrito a mano. El resto quedó en 0.`
+        : '<p>Los precios de las líneas se pusieron en 0.')
+      + ' Corregí la organización de ventas del'
       + ' negocio, o pedí que se registre el cliente en esta área en SAP.</p>';
   }
 
@@ -151,7 +166,9 @@ export function buildLineItemPriceNoteBody({
   }
 
   if (skipped.length === 0) {
-    return '<p><strong>Precios de SAP: cliente nuevo, lista por defecto</strong></p>'
+    return `<p><strong>Precios de SAP: cliente nuevo, lista ${
+      toNonEmptyString(fallbackPriceListType) ? 'elegida en la empresa' : 'por defecto'
+    }</strong></p>`
       + context
       + newCustomerLine;
   }
