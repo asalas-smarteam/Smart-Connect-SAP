@@ -182,6 +182,8 @@ export class TenantLineItemPriceConfigRepository {
       priceSourceProperty: toNonEmptyString(value.priceSourceProperty),
       // Opt-in per tenant: only an explicit `customerPrice.enabled: true` turns it on.
       customerPrice: value.customerPrice?.enabled === true,
+      // Opt-in per tenant: only an explicit `preserveQuantity.enabled: true` turns it on.
+      preserveQuantity: value.preserveQuantity?.enabled === true,
     };
   }
 

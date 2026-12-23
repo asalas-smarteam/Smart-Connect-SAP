@@ -161,6 +161,63 @@ describe('SyncS4LineItemPricesByPriceList', () => {
     });
   });
 
+  describe('preserve quantity option', () => {
+    const baseConfig = {
+      conditionType: 'ZPR0',
+      defaultPriceListType: 'ZA',
+      defaultPriceListBySalesArea: {},
+      priceListProperty: 'lista_de_precios_sap',
+      currencyProperty: 'moneda_precio_sap',
+      priceSourceProperty: 'origen_precio_sap',
+    };
+    const run = async (config, quantity) => {
+      const { useCase, hubspotPriceClient } = buildDeps({ config });
+      const result = await useCase.execute(
+        { dealId: '77', customer: '105049', salesOrganization: 'FQCR', distributionChannel: '01', lineItems: [{ id: '1', itemCode: '80000017', quantity }] },
+        CONTEXT
+      );
+
+      return { line: result.data.lineItems[0], totalAmount: result.data.totalAmount, hubspotPriceClient };
+    };
+
+    it.each([
+      ['unset', baseConfig],
+      ['false', { ...baseConfig, preserveQuantity: false }],
+    ])('keeps turning 0, negative or missing quantities into 1 when the option is %s', async (_label, config) => {
+      for (const quantity of [0, -2, null, '']) {
+        const { line, totalAmount } = await run(config, quantity);
+
+        expect(line).toMatchObject({ quantity: 1, lineTotal: 1.28 });
+        expect(line).not.toHaveProperty('keepQuantity');
+        expect(totalAmount).toBe(1.28);
+      }
+      expect((await run(config, 3)).line).toMatchObject({ quantity: 3, lineTotal: 3.84 });
+    });
+
+    it.each([
+      [0, 0],
+      [-2, 0],
+    ])('keeps the seller quantity %j when the option is on, so the send can reject it', async (quantity, expectedTotal) => {
+      const { line, totalAmount } = await run({ ...baseConfig, preserveQuantity: true }, quantity);
+
+      expect(line).toMatchObject({ quantity, keepQuantity: true, lineTotal: expectedTotal, Price: 1.28 });
+      expect(totalAmount).toBe(expectedTotal);
+    });
+
+    it('keeps a normal quantity as is when the option is on', async () => {
+      const { line, totalAmount } = await run({ ...baseConfig, preserveQuantity: true }, 3);
+
+      expect(line).toMatchObject({ quantity: 3, keepQuantity: true, lineTotal: 3.84 });
+      expect(totalAmount).toBe(3.84);
+    });
+
+    it('does not rewrite the quantity when it is not a number and the option is on', async () => {
+      const { line } = await run({ ...baseConfig, preserveQuantity: true }, null);
+
+      expect(line).toMatchObject({ keepQuantity: true, lineTotal: 1.28 });
+    });
+  });
+
   it('consulta el área de ventas que declara el negocio, no todas las del cliente', async () => {
     const { useCase, priceListClient } = buildDeps();
 

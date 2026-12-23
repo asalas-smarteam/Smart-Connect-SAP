@@ -228,6 +228,23 @@ function normalizeQuotationTypeBySalesArea(raw) {
   return entries.length > 0 ? Object.fromEntries(entries) : undefined;
 }
 
+// Opt-in incoterm rule: only a literal `enabled: true` turns it on. Channels are kept as written
+// (SAP returns "02", so "2" never matches); excepted sales organizations are upper-cased. Without
+// channels the rule defaults to export channel "02".
+function normalizeIncotermCheck(raw) {
+  if (raw?.enabled !== true) {
+    return undefined;
+  }
+
+  const channels = toFieldNameList(raw.distributionChannels);
+
+  return {
+    enabled: true,
+    distributionChannels: channels.length > 0 ? channels : ['02'],
+    exceptSalesOrganizations: toFieldNameList(raw.exceptSalesOrganizations).map((org) => org.toUpperCase()),
+  };
+}
+
 function omitUndefined(value) {
   return Object.fromEntries(Object.entries(value).filter(([, entry]) => entry !== undefined));
 }
@@ -295,6 +312,7 @@ export class S4SalesDocumentConfigRepository {
         ...omitUndefined({
           validityCheck: normalizeValidityCheck(raw.validityCheck),
           quotationTypeBySalesArea: normalizeQuotationTypeBySalesArea(raw.quotationTypeBySalesArea),
+          incotermCheck: normalizeIncotermCheck(raw.incotermCheck),
         }),
       };
     } catch (error) {

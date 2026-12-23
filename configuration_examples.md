@@ -129,6 +129,8 @@ Nota sobre el `amount` del negocio: si las líneas valorizadas quedan con tarifa
 
 Nota sobre la moneda de la línea: el campo `price` del line item no lleva moneda propia, hereda la del negocio. Si la condición de SAP está en otra moneda que `deal_currency_code`, la línea se **saltea** (escribir ahí una tarifa en DOP dentro de un negocio en USD es un precio silenciosamente equivocado) y el motivo queda en la nota. Cuando un material tiene condiciones en varias monedas, gana la que coincide con la del negocio; si ninguna coincide, gana el `ConditionRecord` menor, para que el resultado sea reproducible entre corridas.
 
+Opción `preserveQuantity` (cantidad del vendedor): opcional y **apagada por defecto**; solo `{ "enabled": true }` la enciende (cualquier otro valor, o la clave ausente, la deja apagada). Apagada, el recálculo escribe la cantidad como siempre: una cantidad de 0, negativa o vacía se convierte en 1. Encendida, el recálculo **no escribe la cantidad** del line item: la deja como la puso el vendedor, de modo que un 0 llegue al envío y lo rechace el error "Cantidad inválida" que ya existe al armar la oferta. El total del negocio no cuenta cantidades negativas. Solo aplica a este flujo S/4: el de SAP B1 no cambia. Para apagarla, poner `enabled` en `false` o quitar la clave. Ejemplo: `"preserveQuantity": { "enabled": true }` dentro de `s4PriceList`.
+
 ```json
 { "key": "s4PriceList", "value": {
     "conditionType": "ZPR0",
@@ -226,6 +228,16 @@ Solo aplica a SAP S/4HANA.
     "distributionChannel": "10",
     "division": "00",
     "quotationTypeBySalesArea": { "1000/20": "ZQ02", "2000/10": "ZQ03", "20": "ZQ04" }
+}}
+
+Opción `incotermCheck` (incoterm obligatorio en exportación): opcional y **apagada por defecto**; solo `"enabled": true` la enciende. Con ella encendida, una cotización cuyo canal esté en `distributionChannels` y cuya organización de ventas no esté en `exceptSalesOrganizations` se rechaza si no trae incoterm, **antes** de crear o extender el cliente y antes de llamar a SAP por la cotización: el vendedor recibe una nota clara y no se genera número de SAP. El incoterm se lee del campo mapeado `IncotermsClassification` del mapeo deal/orders-quotations, así que ese mapeo tiene que existir. `distributionChannels` (por defecto `["02"]`) se compara tal como se escribe: SAP devuelve `"02"`, así que `"2"` nunca coincide. `exceptSalesOrganizations` (por defecto vacía) se pasa a mayúsculas. La organización y el canal son los mismos que usa la cabecera (mapeo del negocio primero, después esta configuración, y `quotationTypeBySalesArea` no interviene). Solo aplica a la **creación** de la cotización. Para apagarla, quitar la clave o poner `enabled` en `false`. Ejemplo (códigos inventados):
+
+{ "key": "s4SalesDocument", "value": {
+    "quotationType": "ZQ01",
+    "salesOrganization": "1000",
+    "distributionChannel": "10",
+    "division": "00",
+    "incotermCheck": { "enabled": true, "distributionChannels": ["20"], "exceptSalesOrganizations": ["2000", "3000"] }
 }}
 
 Detalle: s4BusinessPartnerCreation
