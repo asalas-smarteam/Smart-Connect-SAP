@@ -34,20 +34,24 @@ export class S4SelectedWarehouseBatchAdapter {
       || ((config) => createSapTransport({ sapFlavor: SAP_FLAVORS.S4, config }));
   }
 
+  // `allLocations: true` (auto stock mode): an empty `storageLocations` means "every storage
+  // location of the plants" instead of "nothing to look up".
   async resolveBatchRows({
-    sapConfig, plants, storageLocations, itemCodes,
+    sapConfig, plants, storageLocations, itemCodes, allLocations = false,
   }) {
     const plantList = uniqueStrings(plants).map((plant) => plant.toUpperCase());
     const locations = uniqueStrings(storageLocations);
     const materials = uniqueStrings(itemCodes);
 
-    if (plantList.length === 0 || locations.length === 0 || materials.length === 0) {
+    if (plantList.length === 0 || (locations.length === 0 && !allLocations) || materials.length === 0) {
       return { stockRows: [], batchRows: [] };
     }
 
     const transport = this.transportFactory(sapConfig);
     const stockRows = await new S4StockResolver({ transport }).fetchStockRows(
-      plantList.map((plant) => ({ plant, storageLocations: locations, materials }))
+      plantList.map((plant) => ({
+        plant, storageLocations: locations.length > 0 ? locations : null, materials,
+      }))
     );
     const batchMaterials = uniqueStrings(
       stockRows.filter((row) => String(row?.Batch ?? '').trim()).map((row) => row?.Material)

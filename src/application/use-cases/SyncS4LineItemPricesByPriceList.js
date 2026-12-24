@@ -6,6 +6,7 @@ import {
   listSelectedWarehouseBatchPropertyNames,
 } from '#domain/batches/selected-warehouse-batch.service.js';
 import { projectSelectedWarehouseBatchProperties } from '#domain/batches/projections/line-item-properties.projection.js';
+import { createAutoStockLookup, listAutoStockPropertyNames } from '#domain/warehouses/auto-stock.service.js';
 import {
   buildSelectedWarehouseStockKey,
   isWarehouseAllowedForPlants,
@@ -189,6 +190,13 @@ export class SyncS4LineItemPricesByPriceList {
         return null;
       }
 
+      // Auto stock mode replaces the warehouse selection flow for the whole deal.
+      if (config.autoStock) {
+        return await this.attachAutoStock({
+          config, enrichedLineItems, salesOrganization, callRecorder, sapConfig, token, tenantKey, dealId,
+        });
+      }
+
       const sourceById = new Map(lineItems.map((lineItem) => [toNonEmptyString(lineItem?.id), lineItem]));
       const rawSelections = enrichedLineItems
         .map((lineItem) => {
@@ -368,6 +376,112 @@ export class SyncS4LineItemPricesByPriceList {
 
       return { warnings: [], error: { message: error.message } };
     }
+  }
+
+  // Auto stock mode (`autoStock` block of the config): every line item gets the free-use stock of
+  // the deal's plant (= the sales organization, `plantBySalesOrganization` does not apply) over the
+  // allowed warehouses as ONE total number, plus a per-(warehouse, batch) detail text. Properties
+  // are assigned only after S/4 answered and every line was computed: when S/4 fails (the caller
+  // catches it) the existing HubSpot values are left untouched. Returns the audit block.
+  async attachAutoStock({
+    config, enrichedLineItems, salesOrganization, callRecorder, sapConfig, token, tenantKey, dealId,
+  }) {
+    const { autoStock } = config;
+    const plant = toNonEmptyString(salesOrganization)?.toUpperCase();
+
+    if (!this.selectedWarehouseBatchResolver || enrichedLineItems.length === 0) {
+      return null;
+    }
+
+    if (!plant) {
+      this.logger.warn?.({
+        msg: 'S4 line item prices: auto stock skipped, no plant for the sales organization',
+        tenantKey,
+        dealId,
+        salesOrganization,
+      });
+
+      return { warnings: [{ code: 'plantNotResolved', message: 'No plant for the sales organization' }] };
+    }
+
+    const writable = this.listWritableLineItemPropertyNames
+      ? await this.listWritableLineItemPropertyNames({ token })
+      : null;
+    const names = listAutoStockPropertyNames(autoStock);
+    const skipped = writable ? names.filter((name) => !writable.has(name)) : [];
+    const warnings = skipped.map((property) => ({
+      code: 'stockPropertyNotWritable',
+      property,
+      message: `Stock property "${property}" does not exist or is read-only on line items; skipped`,
+    }));
+
+    if (skipped.length > 0) {
+      this.logger.warn?.({
+        msg: 'S4 line item prices: auto stock properties skipped, not writable on line items',
+        tenantKey,
+        dealId,
+        properties: skipped,
+      });
+    }
+
+    if (skipped.length === names.length) {
+      return { warnings };
+    }
+
+    const allowedWarehouses = config.allowedWarehousesByPlant?.[plant] ?? null;
+    const itemCodes = [...new Set(enrichedLineItems.map((lineItem) => lineItem.itemCode))];
+    let rows = null;
+
+    // The recorded response is a summary: the raw rows do not belong in the audit.
+    await callRecorder.record(
+      {
+        target: 'sap',
+        method: 'GET',
+        path: '/API_MATERIAL_STOCK_SRV/A_MatlStkInAcctMod',
+        params: { plants: plant, storageLocations: (allowedWarehouses ?? []).join(','), materials: itemCodes.join(',') },
+      },
+      async () => {
+        rows = await this.selectedWarehouseBatchResolver.resolveBatchRows({
+          sapConfig,
+          plants: [plant],
+          storageLocations: allowedWarehouses ?? [],
+          itemCodes,
+          allLocations: true,
+        });
+
+        return { stockRows: rows.stockRows.length, batchRows: rows.batchRows.length };
+      }
+    );
+
+    const lookup = createAutoStockLookup({
+      stockRows: rows.stockRows,
+      batchRows: rows.batchRows,
+      plant,
+      allowedWarehouses,
+      batchFilter: autoStock.batchFilterByPlant[plant] ?? null,
+      includeExpired: autoStock.includeExpired,
+      now: this.dateProvider(),
+    });
+    const computed = enrichedLineItems.map((lineItem) => {
+      const { total, detail } = lookup(lineItem.itemCode);
+      const properties = {
+        [autoStock.totalProperty]: total,
+        [autoStock.batchDetailProperty]: detail,
+      };
+
+      return {
+        lineItem,
+        properties: Object.fromEntries(Object.entries(properties).filter(([name]) => !skipped.includes(name))),
+      };
+    });
+
+    for (const { lineItem, properties } of computed) {
+      lineItem.warehouseStockProperties = { ...(lineItem.warehouseStockProperties ?? {}), ...properties };
+    }
+
+    return {
+      warnings, plants: [plant], lineCount: enrichedLineItems.length, autoStock: true,
+    };
   }
 
   // Batch expiry of the selected warehouse, written next to the stock value. NUNCA lanza: any error

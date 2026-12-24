@@ -9,8 +9,12 @@
 //       stockProperty: '<line item property that receives the stock>',
 //       plantBySalesOrganization: { '<salesOrg>': '<plant>' | ['<plant>', ...] },  // optional
 //       allowedWarehousesByPlant: { '<plant>': ['<storage location>', ...] },  // optional allowlist
-//       batchExpiry: { isActive: true, stockTypes?, horizonDays?, includeExpired?, properties? }  // optional
+//       batchExpiry: { isActive: true, stockTypes?, horizonDays?, includeExpired?, properties? },  // optional
+//       autoStock: { isActive: true, totalProperty?, batchDetailProperty?, includeExpired?,
+//                    batchFilterByPlant? }  // optional; see auto-stock.service.js. When active, the
+//                                           // two selection properties above become optional
 //   } }
+import { normalizeAutoStockConfig } from './auto-stock.service.js';
 import { normalizeSelectedWarehouseBatchConfig } from '#domain/batches/selected-warehouse-batch.service.js';
 import { normalizeS4StockTypes, buildS4StockIndex } from './strategies/s4-plant-storage-location.strategy.js';
 import { QUANTITY_DECIMALS } from './warehouse-stock-strategy.constants.js';
@@ -65,8 +69,10 @@ export function normalizeSelectedWarehouseStockConfig(rawValue) {
 
   const selectedWarehouseProperty = toTrimmedString(rawValue.selectedWarehouseProperty);
   const stockProperty = toTrimmedString(rawValue.stockProperty);
+  const autoStock = normalizeAutoStockConfig(rawValue.autoStock);
 
-  if (!selectedWarehouseProperty || !stockProperty) {
+  // The two selection properties are only optional when the auto stock block is active.
+  if (!autoStock && (!selectedWarehouseProperty || !stockProperty)) {
     return null;
   }
 
@@ -81,6 +87,7 @@ export function normalizeSelectedWarehouseStockConfig(rawValue) {
     // Only present when active, so a config without it keeps its previous shape.
     ...(batchExpiry ? { batchExpiry } : {}),
     ...(allowedWarehousesByPlant ? { allowedWarehousesByPlant } : {}),
+    ...(autoStock ? { autoStock } : {}),
   };
 }
 
