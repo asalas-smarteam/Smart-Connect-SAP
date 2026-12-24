@@ -327,3 +327,18 @@ Muestra en una sola propiedad del line item el stock (`InStock` crudo de SAP B1,
     "selectedWarehouseProperty": "bodega_seleccionada",
     "stockProperty": "stock"
 }}
+
+Detail: s4SelectedWarehouseStock.autoStock (S/4 line item prices flow)
+Opt-in mode (off by default) of the existing `s4SelectedWarehouseStock` document: the advisor does not pick a warehouse. With `autoStock.isActive` set to the boolean `true`, every line item of the deal gets (a) ONE total number in `totalProperty` (default `stock_total`) and (b) a text in `batchDetailProperty` (default `lotes_detalle`) with one line per plant / warehouse / batch, sorted by earliest expiry (undated batches last): `P100 - W01 - B-001 - vence 2028-12-01 - 26,000` (`sin fecha` when the batch has no expiry date; quantities with comma thousands and up to 3 decimals). While the block is on, the selection flow (`selectedWarehouseProperty` / `stockProperty` / `batchExpiry`) is not used, and those two properties become optional in the document. Rules: the plant is the deal's sales organization uppercased as is (`plantBySalesOrganization` does NOT apply and any warehouse chosen on the line is ignored); only storage locations listed in `allowedWarehousesByPlant[plant]` count, a plant without a list counts all of them, and a stock row with an empty storage location only counts when the plant has no list; only free-use stock (type `01`) counts, never quality, blocked or special stock, and rows with quantity <= 0 are ignored; no stock writes `0` and an empty detail; a product without batches gets its total and an empty detail. `batchFilterByPlant` (optional, per plant) restricts the batches: `include` keeps only those, `exclude` drops those, if both are given `include` is applied first and then `exclude`; names are compared case-insensitively and trimmed; it applies to total and detail, and rows without a batch are never filtered. `includeExpired` (default `false`): expired batches (expiry before today) are hidden from the detail AND left out of the total, so both always match; with `true` they are printed as `P100 - W01 - B-000 - VENCIDO 2024-01-31 - 100` and summed. Lines the price sync skips (no SAP price condition, or a price currency that differs from the deal currency) also get the total and the batch detail, as long as they have an id and an `hs_sku`, even when no line of the deal has a price; on those lines ONLY these two properties are written (price, quantity, currency, the deal amount and the price note are not touched), in a separate HubSpot update after the price write, and a failure of that write is logged and audited without changing the price result. If S/4 does not answer, nothing is written and the existing HubSpot values are kept. Both properties must exist and be writable on line items; a missing one is skipped with a warning in the audit. Only S/4.
+
+{ "key": "s4SelectedWarehouseStock", "value": {
+    "isActive": true,
+    "allowedWarehousesByPlant": { "P100": ["W01"] },
+    "autoStock": {
+      "isActive": true,
+      "totalProperty": "stock_total",
+      "batchDetailProperty": "lotes_detalle",
+      "includeExpired": false,
+      "batchFilterByPlant": { "P100": { "exclude": ["B-999"] } }
+    }
+}}

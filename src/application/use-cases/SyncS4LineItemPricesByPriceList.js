@@ -6,6 +6,7 @@ import {
   listSelectedWarehouseBatchPropertyNames,
 } from '#domain/batches/selected-warehouse-batch.service.js';
 import { projectSelectedWarehouseBatchProperties } from '#domain/batches/projections/line-item-properties.projection.js';
+import { createAutoStockLookup, listAutoStockPropertyNames } from '#domain/warehouses/auto-stock.service.js';
 import {
   buildSelectedWarehouseStockKey,
   isWarehouseAllowedForPlants,
@@ -176,7 +177,7 @@ export class SyncS4LineItemPricesByPriceList {
   // Devuelve el bloque de audit, o null si no había nada que hacer.
   async attachSelectedWarehouseStock({
     enrichedLineItems, lineItems, salesOrganization, callRecorder, sapConfig, tenantModels,
-    token, tenantKey, dealId,
+    token, tenantKey, dealId, stockOnlyLineItems = [],
   }) {
     if (!this.selectedWarehouseConfigRepository || !this.selectedWarehouseStockResolver) {
       return null;
@@ -187,6 +188,21 @@ export class SyncS4LineItemPricesByPriceList {
 
       if (!config) {
         return null;
+      }
+
+      // Auto stock mode replaces the warehouse selection flow for the whole deal.
+      if (config.autoStock) {
+        return await this.attachAutoStock({
+          config,
+          enrichedLineItems,
+          stockOnlyLineItems,
+          salesOrganization,
+          callRecorder,
+          sapConfig,
+          token,
+          tenantKey,
+          dealId,
+        });
       }
 
       const sourceById = new Map(lineItems.map((lineItem) => [toNonEmptyString(lineItem?.id), lineItem]));
@@ -367,6 +383,163 @@ export class SyncS4LineItemPricesByPriceList {
       });
 
       return { warnings: [], error: { message: error.message } };
+    }
+  }
+
+  // Auto stock mode (`autoStock` block of the config): every line item gets the free-use stock of
+  // the deal's plant (= the sales organization, `plantBySalesOrganization` does not apply) over the
+  // allowed warehouses as ONE total number, plus a per-(warehouse, batch) detail text. Properties
+  // are assigned only after S/4 answered and every line was computed: when S/4 fails (the caller
+  // catches it) the existing HubSpot values are left untouched. Lines the price sync skipped
+  // (`stockOnlyLineItems`: no price condition, or a currency that differs from the deal) get the same
+  // two properties; they are written by `writeStockOnlyLineItems`. Returns the audit block.
+  async attachAutoStock({
+    config, enrichedLineItems, stockOnlyLineItems = [], salesOrganization, callRecorder, sapConfig,
+    token, tenantKey, dealId,
+  }) {
+    const { autoStock } = config;
+    const plant = toNonEmptyString(salesOrganization)?.toUpperCase();
+    const stockLineItems = [...enrichedLineItems, ...stockOnlyLineItems];
+
+    if (!this.selectedWarehouseBatchResolver || stockLineItems.length === 0) {
+      return null;
+    }
+
+    if (!plant) {
+      this.logger.warn?.({
+        msg: 'S4 line item prices: auto stock skipped, no plant for the sales organization',
+        tenantKey,
+        dealId,
+        salesOrganization,
+      });
+
+      return { warnings: [{ code: 'plantNotResolved', message: 'No plant for the sales organization' }] };
+    }
+
+    const writable = this.listWritableLineItemPropertyNames
+      ? await this.listWritableLineItemPropertyNames({ token })
+      : null;
+    const names = listAutoStockPropertyNames(autoStock);
+    const skipped = writable ? names.filter((name) => !writable.has(name)) : [];
+    const warnings = skipped.map((property) => ({
+      code: 'stockPropertyNotWritable',
+      property,
+      message: `Stock property "${property}" does not exist or is read-only on line items; skipped`,
+    }));
+
+    if (skipped.length > 0) {
+      this.logger.warn?.({
+        msg: 'S4 line item prices: auto stock properties skipped, not writable on line items',
+        tenantKey,
+        dealId,
+        properties: skipped,
+      });
+    }
+
+    if (skipped.length === names.length) {
+      return { warnings };
+    }
+
+    const allowedWarehouses = config.allowedWarehousesByPlant?.[plant] ?? null;
+    const itemCodes = [...new Set(stockLineItems.map((lineItem) => lineItem.itemCode))];
+    let rows = null;
+
+    // The recorded response is a summary: the raw rows do not belong in the audit.
+    await callRecorder.record(
+      {
+        target: 'sap',
+        method: 'GET',
+        path: '/API_MATERIAL_STOCK_SRV/A_MatlStkInAcctMod',
+        params: { plants: plant, storageLocations: (allowedWarehouses ?? []).join(','), materials: itemCodes.join(',') },
+      },
+      async () => {
+        rows = await this.selectedWarehouseBatchResolver.resolveBatchRows({
+          sapConfig,
+          plants: [plant],
+          storageLocations: allowedWarehouses ?? [],
+          itemCodes,
+          allLocations: true,
+        });
+
+        return { stockRows: rows.stockRows.length, batchRows: rows.batchRows.length };
+      }
+    );
+
+    const lookup = createAutoStockLookup({
+      stockRows: rows.stockRows,
+      batchRows: rows.batchRows,
+      plant,
+      allowedWarehouses,
+      batchFilter: autoStock.batchFilterByPlant[plant] ?? null,
+      includeExpired: autoStock.includeExpired,
+      now: this.dateProvider(),
+    });
+    const computed = stockLineItems.map((lineItem) => {
+      const { total, detail } = lookup(lineItem.itemCode);
+      const properties = {
+        [autoStock.totalProperty]: total,
+        [autoStock.batchDetailProperty]: detail,
+      };
+
+      return {
+        lineItem,
+        properties: Object.fromEntries(Object.entries(properties).filter(([name]) => !skipped.includes(name))),
+      };
+    });
+
+    for (const { lineItem, properties } of computed) {
+      lineItem.warehouseStockProperties = { ...(lineItem.warehouseStockProperties ?? {}), ...properties };
+    }
+
+    return {
+      warnings,
+      plants: [plant],
+      lineCount: enrichedLineItems.length,
+      autoStock: true,
+      ...(stockOnlyLineItems.length > 0 ? { stockOnlyLineCount: stockOnlyLineItems.length } : {}),
+    };
+  }
+
+  // Auto stock on the lines the price sync skipped: ONLY the stock properties are written. The
+  // keep flags make the HubSpot client leave price, quantity and discount alone, so nothing but
+  // `warehouseStockProperties` reaches the line, and the price note and the deal amount are not
+  // touched. NUNCA lanza: a failure is logged and recorded in the audit block, the price result and
+  // the existing HubSpot values stay as they were.
+  async writeStockOnlyLineItems({
+    stockOnlyLineItems, selectedWarehouseStock, callRecorder, token, tenantKey, dealId,
+  }) {
+    const writable = stockOnlyLineItems.filter(
+      (lineItem) => Object.keys(lineItem.warehouseStockProperties ?? {}).length > 0
+    );
+
+    if (!selectedWarehouseStock || writable.length === 0) {
+      return;
+    }
+
+    try {
+      await callRecorder.record(
+        { target: 'hubspot', method: 'POST', path: '/crm/v3/objects/line_items/batch/update' },
+        () => this.hubspotPriceClient.updateLineItems({
+          token,
+          enrichedLineItems: writable.map((lineItem) => ({
+            id: lineItem.id,
+            keepPrice: true,
+            keepQuantity: true,
+            omitDiscount: true,
+            warehouseStockProperties: lineItem.warehouseStockProperties,
+          })),
+          tenantKey,
+        })
+      );
+      selectedWarehouseStock.stockOnly = { lineCount: writable.length };
+    } catch (error) {
+      this.logger.warn?.({
+        msg: 'S4 line item prices: auto stock could not be written on the lines without a price',
+        tenantKey,
+        dealId,
+        error: error.message,
+      });
+      selectedWarehouseStock.stockOnly = { lineCount: writable.length, error: { message: error.message } };
     }
   }
 
@@ -773,6 +946,8 @@ export class SyncS4LineItemPricesByPriceList {
       const candidatesByMaterial = new Map();
       const enrichedLineItems = [];
       const skippedLineItems = [];
+      // Skipped for lack of a price (not for a missing id or sku): they still get the auto stock.
+      const stockOnlyLineItems = [];
 
       for (const lineItem of lineItems) {
         const itemCode = toNonEmptyString(lineItem?.itemCode);
@@ -847,6 +1022,7 @@ export class SyncS4LineItemPricesByPriceList {
             defaultPriceListType: areaDefaultPriceListType,
             salesArea,
           });
+          stockOnlyLineItems.push({ id, itemCode });
           continue;
         }
 
@@ -870,6 +1046,7 @@ export class SyncS4LineItemPricesByPriceList {
             defaultPriceListType: areaDefaultPriceListType,
             salesArea,
           });
+          stockOnlyLineItems.push({ id, itemCode });
           continue;
         }
 
@@ -942,6 +1119,7 @@ export class SyncS4LineItemPricesByPriceList {
       const selectedWarehouseStock = await this.attachSelectedWarehouseStock({
         enrichedLineItems,
         lineItems,
+        stockOnlyLineItems,
         salesOrganization,
         callRecorder,
         sapConfig,
@@ -962,6 +1140,10 @@ export class SyncS4LineItemPricesByPriceList {
       }];
 
       if (enrichedLineItems.length === 0) {
+        await this.writeStockOnlyLineItems({
+          stockOnlyLineItems, selectedWarehouseStock, callRecorder, token, tenantKey, dealId,
+        });
+
         // SAP answered: there is no price. Asking again in a few minutes gives the same answer.
         throw Object.assign(
           new Error('No line item prices could be resolved from S4 condition records'),
@@ -973,6 +1155,9 @@ export class SyncS4LineItemPricesByPriceList {
         { target: 'hubspot', method: 'POST', path: '/crm/v3/objects/line_items/batch/update' },
         () => this.hubspotPriceClient.updateLineItems({ token, enrichedLineItems, tenantKey })
       );
+      await this.writeStockOnlyLineItems({
+        stockOnlyLineItems, selectedWarehouseStock, callRecorder, token, tenantKey, dealId,
+      });
       // La decisión de NO convertir monedas está tomada; el problema es agregar unidades
       // distintas. Si las líneas valorizadas traen tarifas en más de una moneda (hay materiales
       // en USD y otros en DOP), la suma no es correcta en ninguna de las dos, así que el `amount`
