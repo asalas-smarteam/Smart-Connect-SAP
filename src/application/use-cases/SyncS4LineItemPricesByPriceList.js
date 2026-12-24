@@ -177,7 +177,7 @@ export class SyncS4LineItemPricesByPriceList {
   // Devuelve el bloque de audit, o null si no había nada que hacer.
   async attachSelectedWarehouseStock({
     enrichedLineItems, lineItems, salesOrganization, callRecorder, sapConfig, tenantModels,
-    token, tenantKey, dealId,
+    token, tenantKey, dealId, stockOnlyLineItems = [],
   }) {
     if (!this.selectedWarehouseConfigRepository || !this.selectedWarehouseStockResolver) {
       return null;
@@ -193,7 +193,15 @@ export class SyncS4LineItemPricesByPriceList {
       // Auto stock mode replaces the warehouse selection flow for the whole deal.
       if (config.autoStock) {
         return await this.attachAutoStock({
-          config, enrichedLineItems, salesOrganization, callRecorder, sapConfig, token, tenantKey, dealId,
+          config,
+          enrichedLineItems,
+          stockOnlyLineItems,
+          salesOrganization,
+          callRecorder,
+          sapConfig,
+          token,
+          tenantKey,
+          dealId,
         });
       }
 
@@ -382,14 +390,18 @@ export class SyncS4LineItemPricesByPriceList {
   // the deal's plant (= the sales organization, `plantBySalesOrganization` does not apply) over the
   // allowed warehouses as ONE total number, plus a per-(warehouse, batch) detail text. Properties
   // are assigned only after S/4 answered and every line was computed: when S/4 fails (the caller
-  // catches it) the existing HubSpot values are left untouched. Returns the audit block.
+  // catches it) the existing HubSpot values are left untouched. Lines the price sync skipped
+  // (`stockOnlyLineItems`: no price condition, or a currency that differs from the deal) get the same
+  // two properties; they are written by `writeStockOnlyLineItems`. Returns the audit block.
   async attachAutoStock({
-    config, enrichedLineItems, salesOrganization, callRecorder, sapConfig, token, tenantKey, dealId,
+    config, enrichedLineItems, stockOnlyLineItems = [], salesOrganization, callRecorder, sapConfig,
+    token, tenantKey, dealId,
   }) {
     const { autoStock } = config;
     const plant = toNonEmptyString(salesOrganization)?.toUpperCase();
+    const stockLineItems = [...enrichedLineItems, ...stockOnlyLineItems];
 
-    if (!this.selectedWarehouseBatchResolver || enrichedLineItems.length === 0) {
+    if (!this.selectedWarehouseBatchResolver || stockLineItems.length === 0) {
       return null;
     }
 
@@ -429,7 +441,7 @@ export class SyncS4LineItemPricesByPriceList {
     }
 
     const allowedWarehouses = config.allowedWarehousesByPlant?.[plant] ?? null;
-    const itemCodes = [...new Set(enrichedLineItems.map((lineItem) => lineItem.itemCode))];
+    const itemCodes = [...new Set(stockLineItems.map((lineItem) => lineItem.itemCode))];
     let rows = null;
 
     // The recorded response is a summary: the raw rows do not belong in the audit.
@@ -462,7 +474,7 @@ export class SyncS4LineItemPricesByPriceList {
       includeExpired: autoStock.includeExpired,
       now: this.dateProvider(),
     });
-    const computed = enrichedLineItems.map((lineItem) => {
+    const computed = stockLineItems.map((lineItem) => {
       const { total, detail } = lookup(lineItem.itemCode);
       const properties = {
         [autoStock.totalProperty]: total,
@@ -480,8 +492,55 @@ export class SyncS4LineItemPricesByPriceList {
     }
 
     return {
-      warnings, plants: [plant], lineCount: enrichedLineItems.length, autoStock: true,
+      warnings,
+      plants: [plant],
+      lineCount: enrichedLineItems.length,
+      autoStock: true,
+      ...(stockOnlyLineItems.length > 0 ? { stockOnlyLineCount: stockOnlyLineItems.length } : {}),
     };
+  }
+
+  // Auto stock on the lines the price sync skipped: ONLY the stock properties are written. The
+  // keep flags make the HubSpot client leave price, quantity and discount alone, so nothing but
+  // `warehouseStockProperties` reaches the line, and the price note and the deal amount are not
+  // touched. NUNCA lanza: a failure is logged and recorded in the audit block, the price result and
+  // the existing HubSpot values stay as they were.
+  async writeStockOnlyLineItems({
+    stockOnlyLineItems, selectedWarehouseStock, callRecorder, token, tenantKey, dealId,
+  }) {
+    const writable = stockOnlyLineItems.filter(
+      (lineItem) => Object.keys(lineItem.warehouseStockProperties ?? {}).length > 0
+    );
+
+    if (!selectedWarehouseStock || writable.length === 0) {
+      return;
+    }
+
+    try {
+      await callRecorder.record(
+        { target: 'hubspot', method: 'POST', path: '/crm/v3/objects/line_items/batch/update' },
+        () => this.hubspotPriceClient.updateLineItems({
+          token,
+          enrichedLineItems: writable.map((lineItem) => ({
+            id: lineItem.id,
+            keepPrice: true,
+            keepQuantity: true,
+            omitDiscount: true,
+            warehouseStockProperties: lineItem.warehouseStockProperties,
+          })),
+          tenantKey,
+        })
+      );
+      selectedWarehouseStock.stockOnly = { lineCount: writable.length };
+    } catch (error) {
+      this.logger.warn?.({
+        msg: 'S4 line item prices: auto stock could not be written on the lines without a price',
+        tenantKey,
+        dealId,
+        error: error.message,
+      });
+      selectedWarehouseStock.stockOnly = { lineCount: writable.length, error: { message: error.message } };
+    }
   }
 
   // Batch expiry of the selected warehouse, written next to the stock value. NUNCA lanza: any error
@@ -887,6 +946,8 @@ export class SyncS4LineItemPricesByPriceList {
       const candidatesByMaterial = new Map();
       const enrichedLineItems = [];
       const skippedLineItems = [];
+      // Skipped for lack of a price (not for a missing id or sku): they still get the auto stock.
+      const stockOnlyLineItems = [];
 
       for (const lineItem of lineItems) {
         const itemCode = toNonEmptyString(lineItem?.itemCode);
@@ -961,6 +1022,7 @@ export class SyncS4LineItemPricesByPriceList {
             defaultPriceListType: areaDefaultPriceListType,
             salesArea,
           });
+          stockOnlyLineItems.push({ id, itemCode });
           continue;
         }
 
@@ -984,6 +1046,7 @@ export class SyncS4LineItemPricesByPriceList {
             defaultPriceListType: areaDefaultPriceListType,
             salesArea,
           });
+          stockOnlyLineItems.push({ id, itemCode });
           continue;
         }
 
@@ -1056,6 +1119,7 @@ export class SyncS4LineItemPricesByPriceList {
       const selectedWarehouseStock = await this.attachSelectedWarehouseStock({
         enrichedLineItems,
         lineItems,
+        stockOnlyLineItems,
         salesOrganization,
         callRecorder,
         sapConfig,
@@ -1076,6 +1140,10 @@ export class SyncS4LineItemPricesByPriceList {
       }];
 
       if (enrichedLineItems.length === 0) {
+        await this.writeStockOnlyLineItems({
+          stockOnlyLineItems, selectedWarehouseStock, callRecorder, token, tenantKey, dealId,
+        });
+
         // SAP answered: there is no price. Asking again in a few minutes gives the same answer.
         throw Object.assign(
           new Error('No line item prices could be resolved from S4 condition records'),
@@ -1087,6 +1155,9 @@ export class SyncS4LineItemPricesByPriceList {
         { target: 'hubspot', method: 'POST', path: '/crm/v3/objects/line_items/batch/update' },
         () => this.hubspotPriceClient.updateLineItems({ token, enrichedLineItems, tenantKey })
       );
+      await this.writeStockOnlyLineItems({
+        stockOnlyLineItems, selectedWarehouseStock, callRecorder, token, tenantKey, dealId,
+      });
       // La decisión de NO convertir monedas está tomada; el problema es agregar unidades
       // distintas. Si las líneas valorizadas traen tarifas en más de una moneda (hay materiales
       // en USD y otros en DOP), la suma no es correcta en ninguna de las dos, así que el `amount`
