@@ -265,6 +265,9 @@ export class S4PriceListLineItemPriceWebhookService {
       }
 
       const customer = await this.resolveCustomer(token, deal);
+      const newCustomerPriceListType = customer
+        ? null
+        : await this.resolveNewCustomerPriceListType({ token, deal, tenantModels });
 
       const lineItemIds = extractLineItemAssociationIds(deal);
 
@@ -300,6 +303,7 @@ export class S4PriceListLineItemPriceWebhookService {
           // faltante por un bug sigue fallando en el caso de uso en lugar de valorizarse con el
           // default sin que nadie lo note.
           ...(customer ? {} : { customerWithoutIdsap: true }),
+          ...(newCustomerPriceListType ? { newCustomerPriceListType } : {}),
           salesOrganization,
           distributionChannel,
           dealCurrency,
@@ -390,6 +394,32 @@ export class S4PriceListLineItemPriceWebhookService {
     }
 
     return null;
+  }
+
+  // A new customer has no price list in SAP yet, but the seller may have chosen one on the company:
+  // it is the list the customer will be created with. Opt-in: without the configured property
+  // nothing is read. Errors propagate, so the event is retried instead of quoting another list.
+  async resolveNewCustomerPriceListType({ token, deal, tenantModels }) {
+    const companyId = extractAssociationIds(deal, 'companies')[0];
+    const property = companyId ? await this.readNewCustomerPriceListProperty(tenantModels) : null;
+
+    if (!property) {
+      return null;
+    }
+
+    const company = await this.fetchHubspotObject(token, 'companies', companyId, {
+      properties: [property],
+    });
+
+    return toNonEmptyString(company?.properties?.[property])?.toUpperCase() ?? null;
+  }
+
+  // Read directly: tenantConfiguration.getValue would create the key when it is missing.
+  async readNewCustomerPriceListProperty(tenantModels) {
+    const query = tenantModels?.Configuration?.findOne?.({ key: 's4PriceList' });
+    const configuration = typeof query?.lean === 'function' ? await query.lean() : await query;
+
+    return toNonEmptyString(configuration?.value?.newCustomerPriceListProperty);
   }
 
   // Un solo lugar donde se decide qué identifica al evento: lo usan el guard de duplicados y la

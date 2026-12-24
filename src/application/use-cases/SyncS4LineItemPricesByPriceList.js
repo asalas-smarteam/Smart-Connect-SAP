@@ -1,4 +1,5 @@
 import { resolveS4PriceForMaterial } from '#domain/prices/s4-price-resolution.service.js';
+import { resolveManualPrice } from '#domain/prices/manual-line-item-price.service.js';
 import { buildLineItemPriceNoteBody } from '#domain/prices/lineItemPriceNote.service.js';
 import {
   createSelectedWarehouseBatchLookup,
@@ -92,7 +93,7 @@ function chooseSalesAreaRow(rows, { customer, salesOrganization, distributionCha
         `Customer ${customer} is not registered in sales area`
         + ` ${salesOrganization}/${distributionChannel} in SAP`
       ),
-      { salesAreaNotFound: true }
+      { salesAreaNotFound: true, finalOutcome: true }
     );
   }
 
@@ -545,6 +546,58 @@ export class SyncS4LineItemPricesByPriceList {
     }
   }
 
+  // Lines whose price the seller typed. Opt-in: without the configured property, or when the portal
+  // does not have it, no line is manual. A line that cannot be read stops the run instead of being
+  // treated as automatic, because that would overwrite a price nobody could check.
+  async readManualPrices({ property, lineItems, token, tenantKey, dealId }) {
+    const byLineItemId = new Map();
+
+    if (!property) {
+      return { property: null, byLineItemId };
+    }
+
+    const writable = this.listWritableLineItemPropertyNames
+      ? await this.listWritableLineItemPropertyNames({ token })
+      : null;
+
+    if (writable && !writable.has(property)) {
+      this.logger.warn?.({
+        msg: 'S4 line item prices: manual prices are not protected, the SAP price property is not writable',
+        tenantKey,
+        dealId,
+        property,
+      });
+
+      return { property: null, byLineItemId };
+    }
+
+    const lineItemIds = lineItems.map((lineItem) => toNonEmptyString(lineItem?.id)).filter(Boolean);
+    const { lineItems: records, failures = [] } = await this.hubspotPriceClient.readLineItems({
+      token,
+      lineItemIds,
+      extraProperties: ['price', property],
+    });
+
+    if (failures.length > 0) {
+      throw new Error(
+        `Could not read the current price of ${failures.length} line items: ${failures[0]?.reason}`
+      );
+    }
+
+    for (const record of records) {
+      const manualPrice = resolveManualPrice({
+        currentPrice: record?.properties?.price,
+        lastSapPrice: record?.properties?.[property],
+      });
+
+      if (manualPrice !== null) {
+        byLineItemId.set(toNonEmptyString(record.id), manualPrice);
+      }
+    }
+
+    return { property, byLineItemId };
+  }
+
   async execute(payload, { tenantModels, tenant, tenantKey }) {
     const dealId = toNonEmptyString(payload?.dealId);
     const customer = toNonEmptyString(payload?.customer);
@@ -556,6 +609,7 @@ export class SyncS4LineItemPricesByPriceList {
     // Sin `toUpperCase`: SAP devuelve el canal como '01' y así entra al $filter y a la clave del
     // mapa de listas por defecto.
     const distributionChannel = toNonEmptyString(payload?.distributionChannel);
+    let skipFinalRedelivery = false;
     const dealCurrency = toNonEmptyString(payload?.dealCurrency)?.toUpperCase() ?? null;
     const lineItems = Array.isArray(payload?.lineItems) ? payload.lineItems : [];
     // El grabador se crea por invocación y viaja por parámetro, nunca en `this`: el caso de
@@ -575,6 +629,7 @@ export class SyncS4LineItemPricesByPriceList {
     let priceListClient = null;
     // Set once the tenant config is read; the error path needs it to zero the lines the same way.
     let preserveQuantity = false;
+    let manualPrices = { property: null, byLineItemId: new Map() };
     let noteContext = {
       customer,
       newCustomer: isNewCustomer,
@@ -605,6 +660,7 @@ export class SyncS4LineItemPricesByPriceList {
 
       const config = await this.credentialRepository.resolveS4PriceListConfig({ tenantModels });
       preserveQuantity = config.preserveQuantity === true;
+      skipFinalRedelivery = config.skipFinalRedelivery === true;
 
       // La tarifa de SAP NO se convierte de moneda, y toda esa decisión se apoya en que la
       // moneda quede registrada en alguna parte. `Currency` del line item enriquecido no lo lee
@@ -646,7 +702,7 @@ export class SyncS4LineItemPricesByPriceList {
             + ` (received salesOrganization=${JSON.stringify(payload?.salesOrganization)}`
             + ` distributionChannel=${JSON.stringify(payload?.distributionChannel)})`
           ),
-          { salesAreaMissing: true }
+          { salesAreaMissing: true, finalOutcome: true }
         );
       }
 
@@ -655,6 +711,11 @@ export class SyncS4LineItemPricesByPriceList {
         tenantKey,
       };
       priceListClient = this.createPriceListClient({ sapConfig });
+      // Read before anything is written, and read here instead of in the webhook payload: a
+      // redelivered event can arrive hours later, when the seller has already typed a price.
+      manualPrices = await this.readManualPrices({
+        property: config.sapPriceProperty, lineItems, token, tenantKey, dealId,
+      });
       // Cliente nuevo: no hay fila de área de ventas que consultar. La organización y el canal los
       // declara el negocio y alcanzan para filtrar las condiciones (S4PriceListClient sólo usa
       // esos dos campos); la división no entra al filtro, así que va en null en vez de inventarla.
@@ -688,8 +749,11 @@ export class SyncS4LineItemPricesByPriceList {
       // cliente tal cual (null si no tiene), porque si se le pasaba la de config disfrazada de
       // lista del cliente, el `source` del resultado decía `customerPriceList` para un precio
       // que en realidad salió del default. La efectiva es sólo para reportar.
-      const customerPriceListType = toNonEmptyString(salesAreaRow?.PriceListType)?.toUpperCase()
-        ?? null;
+      // A new customer has no row in SAP: its list is the one chosen on the HubSpot company, which
+      // only travels when the tenant configured that property.
+      const customerPriceListType = toNonEmptyString(
+        isNewCustomer ? payload?.newCustomerPriceListType : salesAreaRow?.PriceListType
+      )?.toUpperCase() ?? null;
       // El default es POR ÁREA y no global: la lista mayoritaria cambia según la combinación, y
       // un default global acierta en 5 de las 16 que existen (verificado el 2026-08-24). El mapa
       // se resuelve acá y al dominio le llega un solo código: no conoce la clave compuesta.
@@ -701,6 +765,9 @@ export class SyncS4LineItemPricesByPriceList {
         ...noteContext,
         salesArea,
         priceListType: effectivePriceListType,
+        ...(isNewCustomer && customerPriceListType
+          ? { fallbackPriceListType: areaDefaultPriceListType }
+          : {}),
       };
       const date = this.dateProvider();
       const candidatesByMaterial = new Map();
@@ -812,7 +879,9 @@ export class SyncS4LineItemPricesByPriceList {
         const sellerQuantity = preserveQuantity ? readSellerQuantity(lineItem?.quantity) : null;
         const quantity = preserveQuantity ? (sellerQuantity ?? 1) : normalizeQuantity(lineItem?.quantity);
         const totalQuantity = preserveQuantity ? Math.max(quantity, 0) : quantity;
-        const price = roundCurrency(resolved.price);
+        const sapPrice = roundCurrency(resolved.price);
+        const manualPrice = manualPrices.byLineItemId.get(id) ?? null;
+        const price = manualPrice ?? sapPrice;
 
         enrichedLineItems.push({
           id,
@@ -820,6 +889,7 @@ export class SyncS4LineItemPricesByPriceList {
           quantity,
           ...(preserveQuantity ? { keepQuantity: true } : {}),
           Price: price,
+          ...(manualPrice === null ? {} : { keepPrice: true, sapPrice }),
           // La moneda es la de la condición en SAP y NO se convierte: no hay API de tipos de
           // cambio activada, y un tipo de cambio propio genera diferencias contra la factura.
           Currency: resolved.currency,
@@ -853,6 +923,8 @@ export class SyncS4LineItemPricesByPriceList {
             ...(config.priceSourceProperty
               ? { [config.priceSourceProperty]: resolved.source }
               : {}),
+            // Always the SAP price, also on a manual line: the next run compares against it.
+            ...(manualPrices.property ? { [manualPrices.property]: String(sapPrice) } : {}),
           },
         });
       }
@@ -890,7 +962,11 @@ export class SyncS4LineItemPricesByPriceList {
       }];
 
       if (enrichedLineItems.length === 0) {
-        throw new Error('No line item prices could be resolved from S4 condition records');
+        // SAP answered: there is no price. Asking again in a few minutes gives the same answer.
+        throw Object.assign(
+          new Error('No line item prices could be resolved from S4 condition records'),
+          { finalOutcome: true }
+        );
       }
 
       const hubspotUpdate = await callRecorder.record(
@@ -1037,15 +1113,29 @@ export class SyncS4LineItemPricesByPriceList {
         // la misma llamada, así que omitirla la sobreescribiría con 1.
         const zeroedLineItems = lineItems
           .filter((lineItem) => toNonEmptyString(lineItem?.id))
-          .map((lineItem) => ({
-            id: toNonEmptyString(lineItem.id),
-            itemCode: toNonEmptyString(lineItem?.itemCode),
-            quantity: preserveQuantity ? (readSellerQuantity(lineItem?.quantity) ?? 1) : normalizeQuantity(lineItem?.quantity),
-            ...(preserveQuantity ? { keepQuantity: true } : {}),
-            Price: 0,
-            lineTotal: 0,
-            omitDiscount: true,
-          }));
+          .map((lineItem) => {
+            const id = toNonEmptyString(lineItem.id);
+            const quantity = preserveQuantity
+              ? (readSellerQuantity(lineItem?.quantity) ?? 1)
+              : normalizeQuantity(lineItem?.quantity);
+            const totalQuantity = preserveQuantity ? Math.max(quantity, 0) : quantity;
+            const manualPrice = manualPrices.byLineItemId.get(id) ?? null;
+
+            return {
+              id,
+              itemCode: toNonEmptyString(lineItem?.itemCode),
+              quantity,
+              ...(preserveQuantity ? { keepQuantity: true } : {}),
+              Price: manualPrice ?? 0,
+              lineTotal: roundCurrency(totalQuantity * (manualPrice ?? 0)),
+              omitDiscount: true,
+              ...(manualPrice === null ? {} : { keepPrice: true }),
+              ...(manualPrices.property
+                ? { additionalProperties: { [manualPrices.property]: '0' } }
+                : {}),
+            };
+          });
+        noteContext.manualPriceCount = zeroedLineItems.filter((lineItem) => lineItem.keepPrice).length;
 
         if (zeroedLineItems.length > 0) {
           try {
@@ -1062,7 +1152,9 @@ export class SyncS4LineItemPricesByPriceList {
               () => this.hubspotPriceClient.updateDealAmount({
                 token: hubspotToken,
                 dealId,
-                totalAmount: 0,
+                totalAmount: roundCurrency(
+                  zeroedLineItems.reduce((sum, lineItem) => sum + lineItem.lineTotal, 0)
+                ),
                 tenantKey,
               })
             );
@@ -1109,6 +1201,11 @@ export class SyncS4LineItemPricesByPriceList {
           responseSap: this.buildErrorResponseSnapshot(error),
         }),
       ];
+
+      // Opt-in per tenant: without the switch every failure is redelivered by HubSpot, as before.
+      if (skipFinalRedelivery && error.finalOutcome === true) {
+        error.skipRedelivery = true;
+      }
 
       throw error;
     }

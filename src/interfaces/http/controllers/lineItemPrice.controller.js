@@ -124,6 +124,18 @@ function createLineItemPriceController({
           ],
         });
 
+        // HubSpot redelivers every 4xx/5xx up to 10 times in 24 hours. When the outcome is final (the
+        // seller already has a note and nothing was left half done) each redelivery only repeats the
+        // note and writes the prices again over whatever the seller typed meanwhile. The event stays
+        // marked as failed; only the answer to HubSpot changes.
+        if (error.skipRedelivery === true) {
+          return reply.code(200).send({
+            ok: false,
+            message: error.message,
+            meta: { redelivery: false },
+          });
+        }
+
         return reply.code(resolveStatusCode(error)).send({
           ok: false,
           message: error.message,

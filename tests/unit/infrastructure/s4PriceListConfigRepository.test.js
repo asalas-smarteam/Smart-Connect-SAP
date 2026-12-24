@@ -167,4 +167,15 @@ describe('TenantLineItemPriceConfigRepository.resolveS4PriceListConfig', () => {
       repository.resolveS4PriceListConfig({ tenantModels: buildTenantModels({ conditionType: 'ZPR0' }) })
     ).rejects.toThrow('s4PriceList.defaultPriceListType is required');
   });
+
+  it('turns the final redelivery off only with an explicit true', async () => {
+    const read = (skipFinalRedelivery) => repository.resolveS4PriceListConfig({
+      tenantModels: buildTenantModels({ defaultPriceListType: 'ZC', skipFinalRedelivery }),
+    });
+
+    expect((await read(true)).skipFinalRedelivery).toBe(true);
+    for (const value of [undefined, false, 'true', 1]) {
+      expect(await read(value)).not.toHaveProperty('skipFinalRedelivery');
+    }
+  });
 });

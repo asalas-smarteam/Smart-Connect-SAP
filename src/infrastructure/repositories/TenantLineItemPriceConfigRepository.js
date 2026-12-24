@@ -172,6 +172,8 @@ export class TenantLineItemPriceConfigRepository {
     // eligió.
 
     return {
+      // Opt-in: without it the config keeps its current shape and HubSpot redelivers every failure.
+      ...(value.skipFinalRedelivery === true ? { skipFinalRedelivery: true } : {}),
       conditionType: toNonEmptyString(value.conditionType)?.toUpperCase() ?? 'ZPR0',
       defaultPriceListType,
       defaultPriceListBySalesArea: normalizeDefaultPriceListBySalesArea(
@@ -184,6 +186,10 @@ export class TenantLineItemPriceConfigRepository {
       customerPrice: value.customerPrice?.enabled === true,
       // Opt-in per tenant: only an explicit `preserveQuantity.enabled: true` turns it on.
       preserveQuantity: value.preserveQuantity?.enabled === true,
+      // Opt-in: without it the config keeps its current shape and a manual price is overwritten.
+      ...(toNonEmptyString(value.sapPriceProperty)
+        ? { sapPriceProperty: toNonEmptyString(value.sapPriceProperty) }
+        : {}),
     };
   }
 

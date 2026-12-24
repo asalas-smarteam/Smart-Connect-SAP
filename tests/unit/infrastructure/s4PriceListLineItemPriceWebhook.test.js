@@ -132,6 +132,47 @@ function buildService({
 }
 
 describe('S4PriceListLineItemPriceWebhookService.preparePayload', () => {
+  describe('price list of a new customer', () => {
+    const OPTION = { newCustomerPriceListProperty: 'lista_empresa' };
+    const prepare = async (value, company) => {
+      const { service, fetchHubspotObject } = buildService({ company });
+      const findOne = jest.fn(() => ({ lean: async () => (value === undefined ? null : { value }) }));
+      const result = await service.preparePayload(ASSOCIATION_EVENT, {
+        tenant: {}, tenantKey: 'tenant-a', tenantModels: { ...buildTenantModels(), Configuration: { findOne } },
+      });
+
+      return { payload: result.payload, findOne, companyReads: fetchHubspotObject.mock.calls.filter(([, type]) => type === 'companies') };
+    };
+
+    it('sends the list chosen on a company without idsap', async () => {
+      const { payload, companyReads } = await prepare(OPTION, { id: '900', properties: { lista_empresa: ' za ' } });
+
+      expect(payload).toMatchObject({ customerWithoutIdsap: true, newCustomerPriceListType: 'ZA' });
+      expect(companyReads[1][3]).toEqual({ properties: ['lista_empresa'] });
+    });
+
+    it.each([
+      ['the company has no list', OPTION, 2],
+      ['the option is not configured', {}, 1],
+      ['the tenant has no configuration', undefined, 1],
+    ])('sends no list when %s', async (_name, value, reads) => {
+      const { payload, companyReads } = await prepare(value, { id: '900', properties: {} });
+
+      expect(payload).not.toHaveProperty('newCustomerPriceListType');
+      expect(companyReads).toHaveLength(reads);
+    });
+
+    it('reads nothing more when the customer exists in SAP', async () => {
+      const { payload, findOne, companyReads } = await prepare(OPTION, {
+        id: '900', properties: { idsap: '105049', lista_empresa: 'ZA' },
+      });
+
+      expect(payload).not.toHaveProperty('newCustomerPriceListType');
+      expect(findOne).not.toHaveBeenCalled();
+      expect(companyReads).toHaveLength(1);
+    });
+  });
+
   describe('selected warehouse property', () => {
     const CONTEXT = { tenant: {}, tenantKey: 'tenant-a' };
     const ACTIVE = {
