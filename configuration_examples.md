@@ -263,6 +263,26 @@ Opción `headerDates` (fechas de cabecera de la cotización): opcional y **apaga
     "headerDates": { "enabled": true, "timeZone": "America/Costa_Rica" }
 }}
 
+Options `priceUnit` and `quantityUnit` (units of the quotation lines): two independent, optional options, both **off by default**; only a literal `"enabled": true` turns each one on. Without them SAP defaults the manual price condition to the pricing unit of the automatic price record (for example per 1000 KG) and the line to the material's sales unit (for example a box of 22.68 kg), so a rate of 1.02 meant for one kilo is priced as 1.02 per 1000 KG on one box and the net value is wrong.
+- `priceUnit`: the price condition (`priceConditionType`) is sent with `ConditionQuantity: "1"` and `ConditionQuantityUnit: <unit>`, so the rate is per ONE unit.
+- `quantityUnit`: the item is sent with `RequestedQuantityUnit: <unit>`, so the quantity is expressed in that same unit.
+
+The unit is never configured and never hard-coded: it is the `ConditionQuantityUnit` of the price condition record (the `s4PriceList.conditionType` condition, `ZPR0` by default, or `priceConditionType` when set) that SAP uses for the automatic price of that material. The record is chosen with the same rules as the line item price sync (the customer's price list, then the default list of the sales area from `s4PriceList`, then the product default; with `s4PriceList.customerPrice` on, the customer's own price first), for the sales organization, distribution channel and customer of the quotation. A record whose currency differs from the deal currency still provides its unit. It is read once per deal, only when at least one option is on (the customer sales area plus two reads per distinct material); with both off no extra call is made and the body sent to SAP is identical to before.
+
+Fallback: when no applicable record exists, the record has no unit, a read fails or `s4PriceList` is not configured, that line is sent exactly as before (no unit is invented), a warning is logged and it is stored in the event's `sapAudit.responseSap.warnings`. A failed lookup never fails the quotation.
+
+Editing a quotation: with `priceUnit` on, the price PATCH also sends `ConditionQuantity` and `ConditionQuantityUnit`, and the comparison with what SAP holds includes the pricing unit (1.02 per 1000 KG is not 1.02 per 1 KG, so it is patched even if the amount is equal). With `quantityUnit` on, the item PATCH also sends `RequestedQuantityUnit`, and a different unit on the item is also patched. Lines added while editing carry the same units as on creation. The price element edited is the manual one (`ConditionIsManuallyChanged`) when the item has an automatic and a manual one of the same condition type. If SAP refuses to change a unit on an existing item, that SAP error fails the event as any other SAP error. To turn an option off, remove its key or set `enabled` to `false`. Example (invented values):
+
+{ "key": "s4SalesDocument", "value": {
+    "quotationType": "ZQ01",
+    "salesOrganization": "1000",
+    "distributionChannel": "10",
+    "division": "00",
+    "priceConditionType": "ZPR0",
+    "priceUnit": { "enabled": true },
+    "quantityUnit": { "enabled": true }
+}}
+
 Detalle: s4BusinessPartnerCreation
 Controla cómo se arma el payload de creación del cliente (BusinessPartner, Customer) en SAP S/4HANA cuando el cliente no existe en el sistema. Los códigos de grupo, rol, sociedad, grupo de cuentas y lista de precios los define el equipo funcional de SAP del cliente, no la integración. Solo aplica a SAP S/4HANA.
 
