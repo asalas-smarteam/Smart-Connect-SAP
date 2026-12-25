@@ -39,8 +39,14 @@ function resolveLineItemId(lineItem) {
   return toNonEmptyString(lineItem?.hubspot_id || lineItem?.hs_object_id || lineItem?.hubspotLineItemId);
 }
 
+// A real quotation can carry two elements of the price condition: the automatic one SAP priced
+// (ConditionIsManuallyChanged false) and the manual one this integration sent (true). The manual one
+// is the one to edit; patching the automatic one would not change the price the document uses.
+// Without a manual flag (older reads) the first element is kept, as before.
 function findPriceElement(item, priceConditionType) {
-  return (item?.pricing ?? []).find((element) => element.conditionType === priceConditionType) ?? null;
+  const elements = (item?.pricing ?? []).filter((element) => element.conditionType === priceConditionType);
+
+  return elements.find((element) => element.isManual === true) ?? elements[0] ?? null;
 }
 
 // Compares the deal's CURRENT line items against the quotation as SAP has it now and returns the
@@ -88,6 +94,14 @@ export function planS4QuotationLineChanges({ linkLines, sapItems, lineItems, ite
       material: built.Material,
       quantity: Number(built.RequestedQuantity),
       price: built.to_PricingElement ? Number(built.to_PricingElement[0].ConditionRateValue) : null,
+      // Only present when the unit options are on and a unit was found for the material.
+      quantityUnit: built.RequestedQuantityUnit ?? null,
+      priceUnit: built.to_PricingElement?.[0]?.ConditionQuantityUnit
+        ? {
+          quantity: Number(built.to_PricingElement[0].ConditionQuantity),
+          unit: built.to_PricingElement[0].ConditionQuantityUnit,
+        }
+        : null,
     };
 
     const mappedLineNum = lineNumByLineItemId.get(id);
@@ -105,8 +119,14 @@ export function planS4QuotationLineChanges({ linkLines, sapItems, lineItems, ite
     } else {
       const update = { lineNum: current.lineNum };
 
-      if (current.quantity !== desired.quantity) {
+      const quantityUnitChanged = desired.quantityUnit !== null && current.quantityUnit !== desired.quantityUnit;
+
+      if (current.quantity !== desired.quantity || quantityUnitChanged) {
         update.quantity = desired.quantity;
+      }
+
+      if (quantityUnitChanged) {
+        update.quantityUnit = desired.quantityUnit;
       }
 
       if (priceConditionType && desired.price !== null) {
@@ -116,9 +136,18 @@ export function planS4QuotationLineChanges({ linkLines, sapItems, lineItems, ite
             `S/4 quotation item ${current.lineNum} has no ${priceConditionType} price condition to update; the price cannot be changed`
           );
         }
-        if (element.rate !== desired.price) {
+        // The same amount per 1000 KG and per 1 KG are different prices, so the pricing unit is
+        // compared too (only when the unit option is on and a unit is known).
+        const priceUnitChanged = desired.priceUnit !== null
+          && (element.quantity !== desired.priceUnit.quantity || element.quantityUnit !== desired.priceUnit.unit);
+
+        if (element.rate !== desired.price || priceUnitChanged) {
           update.price = desired.price;
           update.pricing = { step: element.step, counter: element.counter };
+          // With the option on, every pricing patch states the unit it is priced per.
+          if (desired.priceUnit !== null) {
+            update.priceUnit = desired.priceUnit;
+          }
         }
       }
 

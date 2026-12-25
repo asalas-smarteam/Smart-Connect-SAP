@@ -99,6 +99,12 @@ function normalizePricingElement(element) {
     currency: toNonEmptyString(element?.ConditionCurrency),
     step: toNonEmptyString(element?.PricingProcedureStep),
     counter: toNonEmptyString(element?.PricingProcedureCounter),
+    // The pricing unit the rate is per (1.02 per 1000 KG is not 1.02 per 1 KG) and whether this is
+    // the element a seller set by hand: a quotation holds an automatic and a manual one of the same
+    // condition type.
+    quantity: parseFiniteNumberOrNull(element?.ConditionQuantity),
+    quantityUnit: toNonEmptyString(element?.ConditionQuantityUnit),
+    isManual: element?.ConditionIsManuallyChanged === true || element?.ConditionIsManuallyChanged === 'true',
   };
 }
 
@@ -108,6 +114,7 @@ function normalizeItem(item) {
     material: toNonEmptyString(item?.Material),
     plant: toNonEmptyString(item?.Plant),
     quantity: parseFiniteNumberOrNull(item?.RequestedQuantity),
+    quantityUnit: toNonEmptyString(item?.RequestedQuantityUnit),
     status: toNonEmptyString(item?.SDProcessStatus),
     rejectionReason: toNonEmptyString(item?.SalesDocumentRjcnReason),
     pricing: readCollection(item?.to_PricingElement).map(normalizePricingElement),
@@ -125,6 +132,9 @@ export function normalizeS4QuotationDetails(raw) {
       overallStatus: toNonEmptyString(raw?.OverallSDProcessStatus),
       currency: toNonEmptyString(raw?.TransactionCurrency),
       lastChangeDateTime: toNonEmptyString(raw?.LastChangeDateTime),
+      soldToParty: toNonEmptyString(raw?.SoldToParty),
+      salesOrganization: toNonEmptyString(raw?.SalesOrganization),
+      distributionChannel: toNonEmptyString(raw?.DistributionChannel),
     },
     items: readCollection(raw?.to_Item).map(normalizeItem),
   };
@@ -160,21 +170,35 @@ export class S4SalesDocumentAdapter {
     return normalizeS4QuotationDetails(raw);
   }
 
-  async patchQuotationItem({ quotationId, lineNum, quantity }) {
+  // `quantityUnit` is only sent when the tenant turned on the unit option. Whether SAP accepts a
+  // unit change on an existing item is not verified: a rejection surfaces as the transport error.
+  async patchQuotationItem({ quotationId, lineNum, quantity, quantityUnit }) {
     return this.transport.request({
       method: 'patch',
       path: `${SALES_QUOTATION_SERVICE_PATH}/${buildQuotationItemKey(quotationId, lineNum)}`,
-      body: { RequestedQuantity: String(quantity) },
+      body: {
+        RequestedQuantity: String(quantity),
+        ...(toNonEmptyString(quantityUnit) ? { RequestedQuantityUnit: quantityUnit } : {}),
+      },
     });
   }
 
   // A_SalesQuotationItemPrcgElmnt is not creatable: a price change always patches the element the
   // item already has (identified by the step/counter the GET returned).
-  async patchQuotationItemPricing({ quotationId, lineNum, step, counter, rate }) {
+  // `conditionQuantityUnit` (with `conditionQuantity`) is only sent when the tenant turned on the
+  // price unit option; SAP may refuse to change it on an existing item, and that error surfaces as is.
+  async patchQuotationItemPricing({
+    quotationId, lineNum, step, counter, rate, conditionQuantity, conditionQuantityUnit,
+  }) {
     return this.transport.request({
       method: 'patch',
       path: `${SALES_QUOTATION_SERVICE_PATH}/${buildQuotationItemPricingKey(quotationId, lineNum, { step, counter })}`,
-      body: { ConditionRateValue: String(rate) },
+      body: {
+        ConditionRateValue: String(rate),
+        ...(toNonEmptyString(conditionQuantityUnit)
+          ? { ConditionQuantity: String(conditionQuantity ?? 1), ConditionQuantityUnit: conditionQuantityUnit }
+          : {}),
+      },
     });
   }
 

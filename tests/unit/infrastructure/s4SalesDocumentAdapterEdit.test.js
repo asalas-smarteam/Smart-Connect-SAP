@@ -80,6 +80,9 @@ describe('S4SalesDocumentAdapter.getQuotation', () => {
       overallStatus: 'A',
       currency: 'USD',
       lastChangeDateTime: '2026-12-17T10:00:00.000Z',
+      soldToParty: null,
+      salesOrganization: null,
+      distributionChannel: null,
     });
     expect(result.items).toEqual([
       {
@@ -87,11 +90,16 @@ describe('S4SalesDocumentAdapter.getQuotation', () => {
         material: 'A01',
         plant: '1000',
         quantity: 1,
+        quantityUnit: null,
         status: 'A',
         rejectionReason: null,
         pricing: [
-          { conditionType: 'ZPR0', rate: 10, currency: 'USD', step: '11', counter: '1' },
-          { conditionType: 'MWST', rate: 12, currency: null, step: '900', counter: '1' },
+          {
+            conditionType: 'ZPR0', rate: 10, currency: 'USD', step: '11', counter: '1', quantity: null, quantityUnit: null, isManual: false,
+          },
+          {
+            conditionType: 'MWST', rate: 12, currency: null, step: '900', counter: '1', quantity: null, quantityUnit: null, isManual: false,
+          },
         ],
       },
     ]);
