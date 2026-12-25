@@ -12,6 +12,9 @@ import { buildQuotationPayload } from '#domain/orders/order-builder.service.js';
 import { buildS4QuotationPayload } from '#domain/orders/s4-sales-document-builder.service.js';
 import { B1SalesDocumentAdapter } from './B1SalesDocumentAdapter.js';
 import { S4SalesDocumentAdapter } from './S4SalesDocumentAdapter.js';
+import { S4QuotationUnitResolver } from './S4QuotationUnitResolver.js';
+import { S4PriceListClient } from '../S4PriceListClient.js';
+import TenantLineItemPriceConfigRepository from '#infrastructure/repositories/TenantLineItemPriceConfigRepository.js';
 import { wrapS4TransportWithRecorder } from './recordedS4Transport.js';
 import { S4DocumentBusinessPartnerResolver } from '../customers/S4DocumentBusinessPartnerResolver.js';
 import { B1DocumentBusinessPartnerResolver } from '#application/use-cases/businessPartner/B1DocumentBusinessPartnerResolver.js';
@@ -48,6 +51,12 @@ export function createSalesDocumentStrategy({ sapFlavor, sapConfig, sapCallRecor
       ),
       salesDocumentBuilder: assertPort(wrapBuilder(buildS4QuotationPayload), SalesDocumentBuilderPort),
       salesDocumentAdapter: assertPort(new S4SalesDocumentAdapter({ transport }), SapSalesDocumentPort),
+      // Only read when a unit option (s4SalesDocument.priceUnit / quantityUnit) is on. It shares the
+      // recorded transport, so its reads show up in the SAP call audit.
+      quotationUnitResolver: new S4QuotationUnitResolver({
+        priceListClient: new S4PriceListClient({ transport }),
+        priceListConfigRepository: deps.priceListConfigRepository ?? new TenantLineItemPriceConfigRepository(),
+      }),
     };
   }
 

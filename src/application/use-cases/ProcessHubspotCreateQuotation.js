@@ -32,6 +32,7 @@ import { assertS4ExportIncoterm } from '#domain/orders/s4-export-incoterm.servic
 import { assertS4SalesPerson } from '#domain/orders/s4-salesperson.service.js';
 import { SAP_FLAVORS, normalizeSapFlavor } from '#domain/sap/sap-flavor.constants.js';
 import { toNonEmptyString } from '#shared/utils/string.utils.js';
+import { resolveS4QuotationUnitContext } from './s4QuotationUnits.js';
 
 // Dead in production since composition always passes an explicit factory (see
 // webhook-processing.composition.js). Kept only as a defensive default for direct
@@ -187,7 +188,7 @@ export class ProcessHubspotCreateQuotation {
       // El trío se arma UNA vez por ejecución: resolver, builder y adapter tienen que hablar
       // el mismo modelo. El quotationAdapter que se le pasa va ya envuelto por el grabador,
       // que es lo que preserva la auditoría que antes daba el wrap suelto de más arriba.
-      const { documentBusinessPartnerResolver, salesDocumentBuilder, salesDocumentAdapter } =
+      const { documentBusinessPartnerResolver, salesDocumentBuilder, salesDocumentAdapter, quotationUnitResolver } =
         this.salesDocumentStrategyFactory({
           sapFlavor: context.sapFlavor,
           sapConfig,
@@ -376,6 +377,23 @@ export class ProcessHubspotCreateQuotation {
         })
         : null;
 
+      // Opt-in units (priceUnit / quantityUnit): null, and no SAP read, when both are off.
+      const unitContext = context.sapFlavor === SAP_FLAVORS.S4
+        ? await resolveS4QuotationUnitContext({
+          resolver: quotationUnitResolver,
+          salesDocumentConfig,
+          tenantModels,
+          customer: cardCode,
+          salesOrganization: salesArea.salesOrganization,
+          distributionChannel: salesArea.distributionChannel,
+          dealCurrency: salesArea.currency,
+          lineItems,
+          productMappings: mappings.productMappings,
+          logger: this.logger,
+          auditTrail,
+        })
+        : null;
+
       // Un solo objeto de argumentos con las claves de los dos flavors: cada builder
       // desestructura lo suyo e ignora el resto, igual que ya hacen las funciones de
       // order-builder.service.js con sus parámetros opcionales. Así el caso de uso no necesita
@@ -398,6 +416,7 @@ export class ProcessHubspotCreateQuotation {
         warehouseFields: Array.isArray(warehouseFields) ? warehouseFields : [],
         salesPersonId,
         deal,
+        unitContext,
         logger: this.logger,
       });
       auditTrail.payload_SAP.quotation = quotationPayload;
