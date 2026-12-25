@@ -127,7 +127,13 @@ export async function resolveDocumentSlpCode({
 // devolviendo null sin ningún error -- la fila de interlocutor desaparecía del documento sin
 // que nadie se enterara. Por eso esta función NO toca resolveDocumentSlpCode (B1 sigue
 // exactamente igual) y solo la llama el camino de S/4.
-export async function resolveDocumentSalesPersonId({
+export async function resolveDocumentSalesPersonId(args) {
+  return (await resolveDocumentSalesPerson(args)).salesPersonId;
+}
+
+// Same lookup as above, but it also reports whether the deal has an owner and the owner name
+// the OwnerMapping already carries (no extra call), for the opt-in salesPersonCheck.
+export async function resolveDocumentSalesPerson({
   runtimeRepository,
   tenantModels,
   deal,
@@ -142,7 +148,7 @@ export async function resolveDocumentSalesPersonId({
       msg: 'salesPersonId de S/4 no resuelto porque el owner del deal de HubSpot está vacío',
       dealId,
     });
-    return null;
+    return { hasOwner: false, ownerName: null, salesPersonId: null };
   }
 
   const mapping = await runtimeRepository.findOwnerMappingByHubspotOwner({
@@ -151,6 +157,7 @@ export async function resolveDocumentSalesPersonId({
     hubspotOwnerId,
   });
   const sapOwnerId = toNonEmptyString(mapping?.sapOwnerId);
+  const ownerName = toNonEmptyString(mapping?.hubspotOwnerName);
 
   if (!sapOwnerId) {
     logger?.warn?.({
@@ -158,10 +165,10 @@ export async function resolveDocumentSalesPersonId({
       hubspotOwnerId,
       dealId,
     });
-    return null;
+    return { hasOwner: true, ownerName, salesPersonId: null };
   }
 
-  return sapOwnerId;
+  return { hasOwner: true, ownerName, salesPersonId: sapOwnerId };
 }
 
 // Campo de SAP que identifica al DIGITADOR del documento. Se resuelve aparte de

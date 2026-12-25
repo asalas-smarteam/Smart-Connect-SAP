@@ -243,6 +243,16 @@ Opción `incotermCheck` (incoterm obligatorio en exportación): opcional y **apa
     "incotermCheck": { "enabled": true, "distributionChannels": ["20"], "exceptSalesOrganizations": ["2000", "3000"] }
 }}
 
+Option `salesPersonCheck` (salesperson required): optional and **off by default**; only `"enabled": true` turns it on. With it on, creating a quotation is rejected, with a clear note on the deal and no retries, when the deal has no owner or when the owner has no SAP personnel number (no OwnerMapping, or an OwnerMapping without `sapOwnerId`). The check runs next to the validity and incoterm checks, **before** the customer is created or extended and before any call to SAP. When the OwnerMapping already carries the owner name (`hubspotOwnerName`), the message includes it; no extra call is made for it. A failure while reading the OwnerMapping is not a rejection: it is a technical error and the event is retried. Off or absent, a quotation without a resolvable salesperson goes out without one, as before. It only applies to quotation **creation** (editing is unchanged) and to S/4. To turn it off, remove the key or set `enabled` to `false`. Example (invented values):
+
+{ "key": "s4SalesDocument", "value": {
+    "quotationType": "ZQ01",
+    "salesOrganization": "1000",
+    "distributionChannel": "10",
+    "division": "00",
+    "salesPersonCheck": { "enabled": true }
+}}
+
 Opción `headerDates` (fechas de cabecera de la cotización): opcional y **apagada por defecto**; solo `"enabled": true` la enciende. Con ella encendida, al **crear** la cotización se envían además `SalesQuotationDate`, `PricingDate`, `BindingPeriodValidityStartDate` y `CustomerPurchaseOrderDate` con la fecha del día (formato `AAAA-MM-DDT00:00:00`). Algunos esquemas de precios de SAP no determinan la condición de precio de una cotización cuando esas fechas faltan. La fecha del día es la del calendario en la zona horaria `timeZone` (nombre IANA, p. ej. `"America/Costa_Rica"`), no la de UTC, que en la noche ya es la del día siguiente. `timeZone` es obligatoria y no tiene valor por defecto: si falta o no es válida, el evento falla con un mensaje claro en vez de mandar una fecha equivocada. Un valor que el mapeo del negocio ya traiga para alguno de esos campos se respeta. La fecha de entrega (`RequestedDeliveryDate`) y el fin de validez (`BindingPeriodValidityEndDate`) no cambian: siguen saliendo del mapeo del negocio (fecha de cierre). La **edición** de la cotización no usa esta opción. Con la clave apagada o ausente el cuerpo es idéntico al de siempre. Para apagarla, quitar la clave o poner `enabled` en `false`. Ejemplo (valores inventados):
 
 { "key": "s4SalesDocument", "value": {
