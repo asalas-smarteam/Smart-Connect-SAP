@@ -46,3 +46,18 @@ describe('s4PriceList.preserveQuantity', () => {
     expect((await readPriceList({ preserveQuantity: { enabled: true } })).preserveQuantity).toBe(true);
   });
 });
+
+describe('s4SalesDocument.salesPersonCheck', () => {
+  it.each([
+    ['not configured', {}],
+    ['disabled', { salesPersonCheck: { enabled: false } }],
+    ['not a boolean true', { salesPersonCheck: { enabled: 'true' } }],
+    ['not an object', { salesPersonCheck: true }],
+  ])('is absent when %s', async (_label, extra) => {
+    expect(await readSalesDocument({ quotationType: 'ZQ01', ...extra })).not.toHaveProperty('salesPersonCheck');
+  });
+
+  it('is on only with a literal enabled true', async () => {
+    expect((await readSalesDocument({ salesPersonCheck: { enabled: true } })).salesPersonCheck).toEqual({ enabled: true });
+  });
+});

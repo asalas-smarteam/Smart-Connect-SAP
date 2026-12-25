@@ -13,6 +13,7 @@ import {
   buildSapDocumentLinkLines,
   createDocumentAuditTrail,
   mergeHubspotResponses,
+  resolveDocumentSalesPerson,
   resolveDocumentSalesPersonId,
   resolveDocumentSlpCode,
   resolveDocumentsOwnerCode,
@@ -28,6 +29,7 @@ import {
 } from '#domain/orders/s4-sales-document-builder.service.js';
 import { assertS4QuotationValidity } from '#domain/orders/s4-quotation-validity.service.js';
 import { assertS4ExportIncoterm } from '#domain/orders/s4-export-incoterm.service.js';
+import { assertS4SalesPerson } from '#domain/orders/s4-salesperson.service.js';
 import { SAP_FLAVORS, normalizeSapFlavor } from '#domain/sap/sap-flavor.constants.js';
 import { toNonEmptyString } from '#shared/utils/string.utils.js';
 
@@ -248,6 +250,9 @@ export class ProcessHubspotCreateQuotation {
       // dato se le creaba el socio de negocio en el maestro de clientes de SAP y recién ahí
       // fallaba, con un error permanente y sin reintento, dejando un cliente huérfano por
       // intento. Es la MISMA función que usa el builder, no una segunda comprobación.
+      // Opt-in salesPersonCheck: the salesperson is resolved here once and reused below, so the
+      // OwnerMapping is not read twice. Off, the lookup stays where it was.
+      let checkedSalesPerson = null;
       if (context.sapFlavor === SAP_FLAVORS.S4) {
         const requiredHeaderFields = resolveS4RequiredHeaderFields({
           mappedDealFields: mappedDeal,
@@ -264,6 +269,16 @@ export class ProcessHubspotCreateQuotation {
           salesOrganization: requiredHeaderFields.SalesOrganization,
           distributionChannel: requiredHeaderFields.DistributionChannel,
         });
+        if (salesDocumentConfig.salesPersonCheck?.enabled === true) {
+          checkedSalesPerson = await resolveDocumentSalesPerson({
+            runtimeRepository: this.runtimeRepository,
+            tenantModels,
+            deal,
+            hubspotCredentials,
+            logger: this.logger,
+          });
+          assertS4SalesPerson({ salesPersonCheck: salesDocumentConfig.salesPersonCheck, ...checkedSalesPerson });
+        }
       }
 
       // Misma precedencia mapeo -> default que aplica el builder, resuelta por la misma
@@ -349,7 +364,9 @@ export class ProcessHubspotCreateQuotation {
       // resolveDocumentSlpCode exige un entero (correcto para el SlpCode de B1) y por eso no
       // sirve para el Personnel Number de S/4, que puede traer ceros a la izquierda o no ser
       // numérico. La lectura extra solo corre en el camino de S/4.
-      const salesPersonId = context.sapFlavor === SAP_FLAVORS.S4
+      const salesPersonId = checkedSalesPerson
+        ? checkedSalesPerson.salesPersonId
+        : context.sapFlavor === SAP_FLAVORS.S4
         ? await resolveDocumentSalesPersonId({
           runtimeRepository: this.runtimeRepository,
           tenantModels,

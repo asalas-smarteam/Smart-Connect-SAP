@@ -249,6 +249,11 @@ function normalizeIncotermCheck(raw) {
   };
 }
 
+// Opt-in salesperson rule: only a literal `enabled: true` turns it on.
+function normalizeSalesPersonCheck(raw) {
+  return raw?.enabled === true ? { enabled: true } : undefined;
+}
+
 // Opt-in header dates: only a literal `enabled: true` turns it on. The time zone has no default on
 // purpose (a UTC default would send tomorrow's date in the evening): without it the event fails
 // with a clear message instead of sending a wrong date.
@@ -326,6 +331,7 @@ export class S4SalesDocumentConfigRepository {
           validityCheck: normalizeValidityCheck(raw.validityCheck),
           quotationTypeBySalesArea: normalizeQuotationTypeBySalesArea(raw.quotationTypeBySalesArea),
           incotermCheck: normalizeIncotermCheck(raw.incotermCheck),
+          salesPersonCheck: normalizeSalesPersonCheck(raw.salesPersonCheck),
           headerDates: normalizeHeaderDates(raw.headerDates),
         }),
       };
