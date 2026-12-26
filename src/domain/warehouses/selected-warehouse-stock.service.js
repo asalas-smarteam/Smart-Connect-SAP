@@ -13,8 +13,11 @@
 //       autoStock: { isActive: true, totalProperty?, batchDetailProperty?, includeExpired?,
 //                    batchFilterByPlant? }  // optional; see auto-stock.service.js. When active, the
 //                                           // two selection properties above become optional
+//       stockNotices: { noStock: { enabled: true }, unavailable: { enabled: true } }
+//                                           // optional, only with autoStock; see stock-notice.service.js
 //   } }
 import { normalizeAutoStockConfig } from './auto-stock.service.js';
+import { normalizeStockNoticesConfig } from './stock-notice.service.js';
 import { normalizeSelectedWarehouseBatchConfig } from '#domain/batches/selected-warehouse-batch.service.js';
 import { normalizeS4StockTypes, buildS4StockIndex } from './strategies/s4-plant-storage-location.strategy.js';
 import { QUANTITY_DECIMALS } from './warehouse-stock-strategy.constants.js';
@@ -78,6 +81,8 @@ export function normalizeSelectedWarehouseStockConfig(rawValue) {
 
   const batchExpiry = normalizeSelectedWarehouseBatchConfig(rawValue.batchExpiry);
   const allowedWarehousesByPlant = normalizeAllowedWarehouses(rawValue.allowedWarehousesByPlant);
+  // The notices describe the auto stock result, so they mean nothing without it.
+  const stockNotices = autoStock ? normalizeStockNoticesConfig(rawValue.stockNotices) : null;
 
   return {
     isActive: true,
@@ -88,6 +93,7 @@ export function normalizeSelectedWarehouseStockConfig(rawValue) {
     ...(batchExpiry ? { batchExpiry } : {}),
     ...(allowedWarehousesByPlant ? { allowedWarehousesByPlant } : {}),
     ...(autoStock ? { autoStock } : {}),
+    ...(stockNotices ? { stockNotices } : {}),
   };
 }
 

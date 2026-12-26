@@ -8,6 +8,14 @@ import {
 import { projectSelectedWarehouseBatchProperties } from '#domain/batches/projections/line-item-properties.projection.js';
 import { createAutoStockLookup, listAutoStockPropertyNames } from '#domain/warehouses/auto-stock.service.js';
 import {
+  STOCK_NOTICE_KINDS,
+  buildStockNoticeBody,
+  buildStockNoticeSignature,
+  isSapUnavailableError,
+  buildPriceOutageSignature,
+  buildPriceOutageStockLine,
+} from '#domain/warehouses/stock-notice.service.js';
+import {
   buildSelectedWarehouseStockKey,
   isWarehouseAllowedForPlants,
   resolvePlantsForSalesOrganization,
@@ -136,6 +144,9 @@ export class SyncS4LineItemPricesByPriceList {
     // storageLocations, itemCodes })` -> { stockRows, batchRows }. Only used when the stock config
     // has an active `batchExpiry` block.
     selectedWarehouseBatchResolver = null,
+    // Optional, only used with `stockNotices` on: `readLast({ tenantModels, dealId })` -> the notice
+    // the previous event of the deal recorded, or null. Without it the notice is written every time.
+    stockNoticeHistory = null,
     logger = { warn: () => {} },
   }) {
     // Sin default: la fecha decide qué condiciones de SAP están vigentes, y un default silencioso
@@ -167,6 +178,7 @@ export class SyncS4LineItemPricesByPriceList {
     this.selectedWarehouseConfigRepository = selectedWarehouseConfigRepository;
     this.selectedWarehouseStockResolver = selectedWarehouseStockResolver;
     this.selectedWarehouseBatchResolver = selectedWarehouseBatchResolver;
+    this.stockNoticeHistory = stockNoticeHistory;
     this.logger = logger;
   }
 
@@ -442,28 +454,51 @@ export class SyncS4LineItemPricesByPriceList {
 
     const allowedWarehouses = config.allowedWarehousesByPlant?.[plant] ?? null;
     const itemCodes = [...new Set(stockLineItems.map((lineItem) => lineItem.itemCode))];
+    const notices = config.stockNotices ?? null;
     let rows = null;
 
-    // The recorded response is a summary: the raw rows do not belong in the audit.
-    await callRecorder.record(
-      {
-        target: 'sap',
-        method: 'GET',
-        path: '/API_MATERIAL_STOCK_SRV/A_MatlStkInAcctMod',
-        params: { plants: plant, storageLocations: (allowedWarehouses ?? []).join(','), materials: itemCodes.join(',') },
-      },
-      async () => {
-        rows = await this.selectedWarehouseBatchResolver.resolveBatchRows({
-          sapConfig,
-          plants: [plant],
-          storageLocations: allowedWarehouses ?? [],
-          itemCodes,
-          allLocations: true,
+    try {
+      // The recorded response is a summary: the raw rows do not belong in the audit.
+      await callRecorder.record(
+        {
+          target: 'sap',
+          method: 'GET',
+          path: '/API_MATERIAL_STOCK_SRV/A_MatlStkInAcctMod',
+          params: { plants: plant, storageLocations: (allowedWarehouses ?? []).join(','), materials: itemCodes.join(',') },
+        },
+        async () => {
+          rows = await this.selectedWarehouseBatchResolver.resolveBatchRows({
+            sapConfig,
+            plants: [plant],
+            storageLocations: allowedWarehouses ?? [],
+            itemCodes,
+            allLocations: true,
+          });
+
+          return { stockRows: rows.stockRows.length, batchRows: rows.batchRows.length };
+        }
+      );
+    } catch (error) {
+      // INV-10 (opt-in): SAP did not answer. Nothing was computed and nothing is assigned, so the
+      // stock already on the lines is neither cleared nor replaced by 0, and the price is written as
+      // always. Only this SAP read is classified: a HubSpot or config error never gets here.
+      if (notices?.unavailable && isSapUnavailableError(error)) {
+        this.logger.warn?.({
+          msg: 'S4 line item prices: auto stock not read, SAP did not answer; keeping the existing stock',
+          tenantKey,
+          dealId,
+          error: error.message,
         });
 
-        return { stockRows: rows.stockRows.length, batchRows: rows.batchRows.length };
+        return {
+          warnings,
+          error: { message: error.message },
+          stockNotice: { kind: STOCK_NOTICE_KINDS.unavailable, plant, products: itemCodes },
+        };
       }
-    );
+
+      throw error;
+    }
 
     const lookup = createAutoStockLookup({
       stockRows: rows.stockRows,
@@ -491,13 +526,154 @@ export class SyncS4LineItemPricesByPriceList {
       lineItem.warehouseStockProperties = { ...(lineItem.warehouseStockProperties ?? {}), ...properties };
     }
 
+    // INV-09 (opt-in): SAP answered and some products have no available stock (total 0). One entry
+    // per product, however many lines carry it. With any notice on, the record is ALWAYS returned,
+    // even with no products: a successful read must also clear an earlier "unavailable" notice, or
+    // the next outage with the same products would look like a repeat of that old one.
+    const stockNotice = notices
+      ? {
+        kind: notices.noStock ? STOCK_NOTICE_KINDS.noStock : null,
+        plant,
+        products: notices.noStock ? itemCodes.filter((itemCode) => lookup(itemCode).total === 0) : [],
+      }
+      : null;
+
     return {
       warnings,
       plants: [plant],
       lineCount: enrichedLineItems.length,
       autoStock: true,
       ...(stockOnlyLineItems.length > 0 ? { stockOnlyLineCount: stockOnlyLineItems.length } : {}),
+      ...(stockNotice ? { stockNotice } : {}),
     };
+  }
+
+  // Stock notice for the seller (INV-09 / INV-10, both opt-in): ONE note per event, however many
+  // lines are affected, written with the same notifier (and so the same `requireMessageHS` switch)
+  // as the price notes. Not repeated when the previous event of the deal already wrote the same
+  // notice (same kind, plant and products): that is how a seller who keeps editing the deal is not
+  // buried in identical notes. NUNCA lanza: a failure here is logged and recorded in the audit
+  // block, and the price and the stock are not touched. The result is recorded in
+  // `selectedWarehouseStock.stockNotice` (`noteWritten`, `skipped: 'unchanged'`).
+  async writeStockNotice({
+    selectedWarehouseStock, tenantModels, tenantKey, token, dealId,
+  }) {
+    const notice = selectedWarehouseStock?.stockNotice;
+
+    if (!notice) {
+      return;
+    }
+
+    try {
+      const body = buildStockNoticeBody(notice);
+
+      if (!body) {
+        // Nothing to tell this time. The empty record is kept on purpose: it is what makes the same
+        // notice be written again if it comes back later.
+        Object.assign(notice, { kind: null, products: [], signature: '', noteWritten: false });
+        return;
+      }
+
+      notice.signature = buildStockNoticeSignature(notice);
+
+      let previous = null;
+
+      try {
+        previous = await this.stockNoticeHistory?.readLast({ tenantModels, dealId }) ?? null;
+      } catch (error) {
+        // Fail open: a repeated note is better than a lost one.
+        this.logger.warn?.({
+          msg: 'S4 line item prices: could not read the previous stock notice; writing it again',
+          tenantKey,
+          dealId,
+          error: error.message,
+        });
+      }
+
+      if (previous?.noteWritten === true && previous.signature === notice.signature) {
+        Object.assign(notice, { noteWritten: true, skipped: 'unchanged' });
+        return;
+      }
+
+      notice.noteWritten = await this.notifyLineItemPriceOutcome({
+        tenantModels, tenantKey, token, dealId, body,
+      }) === true;
+    } catch (error) {
+      notice.noteWritten = false;
+      this.logger.warn?.({
+        msg: 'S4 line item prices: the stock notice could not be written',
+        tenantKey,
+        dealId,
+        error: error.message,
+      });
+    }
+  }
+
+  // Total SAP outage (INV-10 completed): the price read fails first and the stock is never reached,
+  // so the only note of the event is the price failure note. With `stockNotices.unavailable` on and
+  // ONLY when the cause is "SAP did not answer" (timeout, connection, 5xx; never a 4xx or a code
+  // error, and never a HubSpot failure: the failed call must be a recorded SAP call), that same note
+  // gets one more paragraph. No second note.
+  //
+  // Returns null (note untouched, exactly as before) or `{ line, notice, skip }`. `skip` is true when
+  // the previous event of the deal already wrote this same outage note: HubSpot redelivers a failed
+  // event, and without this every retry would stack another identical note. NUNCA lanza.
+  async resolvePriceOutageStockNotice({
+    error, callRecorder, tenantModels, tenantKey, dealId, plant,
+  }) {
+    try {
+      if (!this.selectedWarehouseConfigRepository || !plant || !isSapUnavailableError(error)) {
+        return null;
+      }
+
+      const failedSapCall = callRecorder.calls.some((call) => call?.ok === false
+        && call.target === 'sap'
+        && (call.error === error || call.error?.message === error?.message));
+
+      if (!failedSapCall) {
+        return null;
+      }
+
+      const config = await this.selectedWarehouseConfigRepository.getConfig({ tenantModels });
+
+      if (!config?.stockNotices?.unavailable) {
+        return null;
+      }
+
+      const notice = {
+        kind: 'unavailable', plant, products: [], source: 'priceFailure',
+        signature: buildPriceOutageSignature(plant), noteWritten: false,
+      };
+      let previous = null;
+
+      try {
+        previous = await this.stockNoticeHistory?.readLast({ tenantModels, dealId }) ?? null;
+      } catch (historyError) {
+        // Fail open: a repeated note is better than a lost one.
+        this.logger.warn?.({
+          msg: 'S4 line item prices: could not read the previous stock notice; writing it again',
+          tenantKey,
+          dealId,
+          error: historyError.message,
+        });
+      }
+
+      const skip = previous?.noteWritten === true && previous.signature === notice.signature;
+
+      if (skip) {
+        Object.assign(notice, { noteWritten: true, skipped: 'unchanged' });
+      }
+
+      return { line: buildPriceOutageStockLine(), notice, skip };
+    } catch (resolveError) {
+      this.logger.warn?.({
+        msg: 'S4 line item prices: could not evaluate the stock notice of a total SAP outage',
+        tenantKey,
+        dealId,
+        error: resolveError.message,
+      });
+      return null;
+    }
   }
 
   // Auto stock on the lines the price sync skipped: ONLY the stock properties are written. The
@@ -1129,6 +1305,12 @@ export class SyncS4LineItemPricesByPriceList {
         dealId,
       });
 
+      // Before the price writes and independent of them: the notice is about the SAP stock read, and
+      // it must be one per event even when the price phase then fails or finds no price.
+      await this.writeStockNotice({
+        selectedWarehouseStock, tenantModels, tenantKey, token, dealId,
+      });
+
       auditTrail.rounds = [{
         salesArea,
         customerPriceListType,
@@ -1362,21 +1544,47 @@ export class SyncS4LineItemPricesByPriceList {
         endpoint: error?.details?.endpoint ?? null,
       };
 
-      error.lineItemPriceAudit = this.buildLineItemPriceAudit({
+      // Null unless the tenant turned `stockNotices.unavailable` on AND SAP did not answer.
+      const outage = await this.resolvePriceOutageStockNotice({
+        error, callRecorder, tenantModels, tenantKey, dealId, plant: salesOrganization,
+      });
+
+      const buildErrorAudit = () => this.buildLineItemPriceAudit({
         ...auditTrail,
         droppedCalls: callRecorder.droppedCalls,
       });
-      await this.notifyLineItemPriceOutcome({
-        tenantModels,
-        tenantKey,
-        token: hubspotToken,
-        dealId,
-        body: buildLineItemPriceNoteBody({
-          ...noteContext,
-          skippedLineItems: auditTrail.rounds[0]?.skippedLineItems ?? [],
-          fatalErrorMessage: error.message,
-        }),
-      });
+
+      error.lineItemPriceAudit = buildErrorAudit();
+
+      if (!outage?.skip) {
+        const noteWritten = await this.notifyLineItemPriceOutcome({
+          tenantModels,
+          tenantKey,
+          token: hubspotToken,
+          dealId,
+          body: buildLineItemPriceNoteBody({
+            ...noteContext,
+            skippedLineItems: auditTrail.rounds[0]?.skippedLineItems ?? [],
+            fatalErrorMessage: error.message,
+            ...(outage ? { stockUnavailableLine: outage.line } : {}),
+          }),
+        });
+
+        if (outage) {
+          outage.notice.noteWritten = noteWritten === true;
+        }
+      }
+
+      if (outage) {
+        // The record the next retry reads to know this note already went out.
+        const round = auditTrail.rounds[0] ?? (auditTrail.rounds[0] = {});
+
+        round.selectedWarehouseStock = {
+          ...(round.selectedWarehouseStock ?? {}),
+          stockNotice: outage.notice,
+        };
+        error.lineItemPriceAudit = buildErrorAudit();
+      }
 
       error.syncLogWebhookErrors = [
         this.buildWebhookSyncErrorEntry({

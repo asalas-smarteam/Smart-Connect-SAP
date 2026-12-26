@@ -33,6 +33,24 @@ describe('buildNotifyLineItemPriceOutcome', () => {
       .toHaveBeenCalledWith('tok', 'note', 'note-1', 'deal', '77');
   });
 
+  it('devuelve true solo cuando la nota quedó creada Y asociada al deal', async () => {
+    const { notify } = build();
+
+    await expect(notify(ARGS)).resolves.toBe(true);
+  });
+
+  it.each([
+    ['el tenant no tiene requireMessageHS', { requireMessageHS: false }, ARGS],
+    ['no hay cuerpo', {}, { ...ARGS, body: null }],
+    ['no hay token', {}, { ...ARGS, token: null }],
+    ['falla createNote', { createNote: jest.fn(async () => { throw new Error('hubspot down'); }) }, ARGS],
+    ['falla la asociación', { associateObjectsDefault: jest.fn(async () => { throw new Error('assoc failed'); }) }, ARGS],
+  ])('devuelve false y no lanza cuando %s', async (_label, options, args) => {
+    const { notify } = build(options);
+
+    await expect(notify(args)).resolves.toBe(false);
+  });
+
   it('no escribe nada si el tenant no tiene requireMessageHS', async () => {
     const { notify, hubspotClient } = build({ requireMessageHS: false });
 
@@ -60,7 +78,7 @@ describe('buildNotifyLineItemPriceOutcome', () => {
       createNote: jest.fn(async () => { throw new Error('HubSpot 500'); }),
     });
 
-    await expect(notify(ARGS)).resolves.toBeUndefined();
+    await expect(notify(ARGS)).resolves.toBe(false);
     expect(logger.error).toHaveBeenCalledWith(expect.objectContaining({ error: 'HubSpot 500' }));
   });
 
@@ -69,7 +87,7 @@ describe('buildNotifyLineItemPriceOutcome', () => {
       associateObjectsDefault: jest.fn(async () => { throw new Error('409'); }),
     });
 
-    await expect(notify(ARGS)).resolves.toBeUndefined();
+    await expect(notify(ARGS)).resolves.toBe(false);
     expect(logger.error).toHaveBeenCalled();
   });
 });

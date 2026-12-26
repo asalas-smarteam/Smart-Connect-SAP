@@ -118,6 +118,9 @@ export function buildLineItemPriceNoteBody({
   fallbackPriceListType = null,
   newCustomer = false,
   manualPriceCount = 0,
+  // Optional paragraph for the total-outage case (see stock-notice.service). Only the failure
+  // branch uses it; absent, the note is exactly what it always was.
+  stockUnavailableLine = null,
 } = {}) {
   const skipped = Array.isArray(skippedLineItems) ? skippedLineItems : [];
   const fatal = toNonEmptyString(fatalErrorMessage);
@@ -162,7 +165,8 @@ export function buildLineItemPriceNoteBody({
       + `<p>Motivo: ${escapeHtml(fatal)}</p>`
       + newCustomerLine
       + (skipped.length > 0 ? buildSkippedList(skipped) : '')
-      + '<p>Las líneas del negocio quedaron con el precio que ya tenían.</p>';
+      + '<p>Las líneas del negocio quedaron con el precio que ya tenían.</p>'
+      + (toNonEmptyString(stockUnavailableLine) ? stockUnavailableLine : '');
   }
 
   if (skipped.length === 0) {
