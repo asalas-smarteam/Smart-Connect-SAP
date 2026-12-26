@@ -57,6 +57,13 @@ describe('s4-line-item-prices.composition', () => {
     expect(typeof useCase.selectedWarehouseStockResolver.resolveStock).toBe('function');
   });
 
+  // Without it the stock notice still works, but it repeats on every event of the deal.
+  it('wires the stock notice history', () => {
+    const useCase = buildSyncS4LineItemPrices();
+
+    expect(typeof useCase.stockNoticeHistory.readLast).toBe('function');
+  });
+
   it('wires the selected-warehouse batch expiry resolver', () => {
     const useCase = buildSyncS4LineItemPrices();
 
