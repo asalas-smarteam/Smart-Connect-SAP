@@ -254,6 +254,13 @@ function normalizeSalesPersonCheck(raw) {
   return raw?.enabled === true ? { enabled: true } : undefined;
 }
 
+// Opt-in unit options (`priceUnit`, `quantityUnit`): only a literal `enabled: true` turns each one
+// on. They are independent of each other and carry no further settings: the unit itself is read from
+// the price condition record in SAP, never from the config.
+function normalizeUnitOption(raw) {
+  return raw?.enabled === true ? { enabled: true } : undefined;
+}
+
 // Opt-in header dates: only a literal `enabled: true` turns it on. The time zone has no default on
 // purpose (a UTC default would send tomorrow's date in the evening): without it the event fails
 // with a clear message instead of sending a wrong date.
@@ -333,6 +340,8 @@ export class S4SalesDocumentConfigRepository {
           incotermCheck: normalizeIncotermCheck(raw.incotermCheck),
           salesPersonCheck: normalizeSalesPersonCheck(raw.salesPersonCheck),
           headerDates: normalizeHeaderDates(raw.headerDates),
+          priceUnit: normalizeUnitOption(raw.priceUnit),
+          quantityUnit: normalizeUnitOption(raw.quantityUnit),
         }),
       };
     } catch (error) {

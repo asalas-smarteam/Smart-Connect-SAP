@@ -28,6 +28,7 @@ describe('createSalesDocumentStrategy', () => {
     expect(strategy.salesDocumentAdapter).toBeInstanceOf(S4SalesDocumentAdapter);
     expect(strategy.documentBusinessPartnerResolver).toBeInstanceOf(S4DocumentBusinessPartnerResolver);
     expect(typeof strategy.salesDocumentBuilder.buildQuotationPayload).toBe('function');
+    expect(typeof strategy.quotationUnitResolver.resolveUnits).toBe('function');
   });
 
   it('devuelve el trío de B1 para el flavor B1', () => {
@@ -37,6 +38,7 @@ describe('createSalesDocumentStrategy', () => {
 
     expect(strategy.salesDocumentAdapter).toBeInstanceOf(B1SalesDocumentAdapter);
     expect(strategy.documentBusinessPartnerResolver).toBeInstanceOf(B1DocumentBusinessPartnerResolver);
+    expect(strategy).not.toHaveProperty('quotationUnitResolver');
   });
 
   // Un tenant sin la llave sapFlavor (los cuatro de producción) tiene que seguir por B1.

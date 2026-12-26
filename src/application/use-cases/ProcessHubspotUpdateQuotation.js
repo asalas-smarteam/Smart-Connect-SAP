@@ -15,6 +15,7 @@ import { createNoopSapCallRecorder } from '../services/sap-call-audit.service.js
 import { resolveEventPayload } from '../services/webhook-payload.service.js';
 import { createDocumentAuditTrail, resolveDocumentSlpCode } from './webhookQuotationSupport.js';
 import { normalizeNumber, toNonEmptyString } from '#shared/utils/string.utils.js';
+import { resolveS4QuotationUnitContext, resolveS4UnitOptions } from './s4QuotationUnits.js';
 
 const OPEN_DOCUMENT_STATUS = 'bost_Open';
 
@@ -342,7 +343,7 @@ export class ProcessHubspotUpdateQuotation {
     auditTrail,
   }) {
     const { mappings, sapConfig } = context;
-    const { salesDocumentAdapter } = this.salesDocumentStrategyFactory({
+    const { salesDocumentAdapter, quotationUnitResolver } = this.salesDocumentStrategyFactory({
       sapFlavor: context.sapFlavor,
       sapConfig,
       sapCallRecorder,
@@ -362,6 +363,21 @@ export class ProcessHubspotUpdateQuotation {
 
     const current = await salesDocumentAdapter.getQuotation({ quotationId });
 
+    // Opt-in units (priceUnit / quantityUnit): null, and no SAP read, when both are off.
+    const unitContext = await resolveS4QuotationUnitContext({
+      resolver: quotationUnitResolver,
+      salesDocumentConfig,
+      tenantModels,
+      customer: current.header.soldToParty ?? toNonEmptyString(link.cardCode),
+      salesOrganization: current.header.salesOrganization,
+      distributionChannel: current.header.distributionChannel,
+      dealCurrency: current.header.currency,
+      lineItems,
+      productMappings: mappings.productMappings,
+      logger: this.logger,
+      auditTrail,
+    });
+
     const changes = planS4QuotationLineChanges({
       linkLines: link.lines,
       sapItems: current.items,
@@ -372,6 +388,8 @@ export class ProcessHubspotUpdateQuotation {
         warehouseFields: Array.isArray(warehouseFields) ? warehouseFields : [],
         priceConditionType,
         transactionCurrency: current.header.currency,
+        unitOptions: unitContext?.unitOptions ?? null,
+        unitsByMaterial: unitContext?.unitsByMaterial ?? null,
         logger: this.logger,
       },
     });
@@ -400,6 +418,7 @@ export class ProcessHubspotUpdateQuotation {
           additions: appliedAdditions,
           lineItems,
           priceConditionType,
+          preferManualPrice: resolveS4UnitOptions(salesDocumentConfig).priceUnit,
         }),
       });
     };
@@ -412,6 +431,7 @@ export class ProcessHubspotUpdateQuotation {
             quotationId,
             lineNum: update.lineNum,
             quantity: update.quantity,
+            ...(update.quantityUnit ? { quantityUnit: update.quantityUnit } : {}),
           });
         }
         if (update.price !== undefined) {
@@ -422,6 +442,9 @@ export class ProcessHubspotUpdateQuotation {
             step: update.pricing.step,
             counter: update.pricing.counter,
             rate: update.price,
+            ...(update.priceUnit
+              ? { conditionQuantity: update.priceUnit.quantity, conditionQuantityUnit: update.priceUnit.unit }
+              : {}),
           });
         }
       }

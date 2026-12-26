@@ -142,6 +142,28 @@ export function resolveS4Plant({ lineItem, warehouseFields = [], logger = null }
   return parsed.plant;
 }
 
+// The material the builder sends for a line item. One place, so the unit lookup that runs before the
+// payload is built asks SAP about exactly the materials the items will carry.
+function resolveS4Material(mappedProduct, lineItem) {
+  return toNonEmptyString(mappedProduct?.ItemCode || lineItem?.hs_sku);
+}
+
+// Unique materials of the line items, in order. Lines without a material are skipped here: the item
+// builder is the one that rejects them.
+export function collectS4Materials({ lineItems, productMappings, logger }) {
+  const materials = [];
+
+  for (const lineItem of Array.isArray(lineItems) ? lineItems : []) {
+    const material = resolveS4Material(mapHubspotToSapFields(lineItem, productMappings, { logger }), lineItem);
+
+    if (material && !materials.includes(material)) {
+      materials.push(material);
+    }
+  }
+
+  return materials;
+}
+
 // One quotation item from one HubSpot line item. Shared by the creation payload and by the edit
 // flow (new lines added to an existing quotation), so both numbers and prices are built the same
 // way. `lineNum` is the numeric item number (10, 20, ...); it is padded to the six digits S/4 expects.
@@ -153,10 +175,14 @@ export function buildS4QuotationItem({
   warehouseFields,
   priceConditionType,
   transactionCurrency,
+  // Opt-in units (s4SalesDocument.priceUnit / quantityUnit). `unitsByMaterial` maps a material to the
+  // unit of its ZPR0 condition record; a material without a unit is sent exactly as before.
+  unitOptions = null,
+  unitsByMaterial = null,
   logger,
 }) {
   const mappedProduct = mapHubspotToSapFields(lineItem, productMappings, { logger });
-  const material = toNonEmptyString(mappedProduct?.ItemCode || lineItem?.hs_sku);
+  const material = resolveS4Material(mappedProduct, lineItem);
   const quantity = normalizeNumber(mappedProduct?.Quantity ?? lineItem?.quantity, 1);
 
   if (!material) {
@@ -186,6 +212,11 @@ export function buildS4QuotationItem({
     item.Plant = plant;
   }
 
+  const unit = toNonEmptyString(unitsByMaterial?.[material]);
+  if (unit && unitOptions?.quantityUnit === true) {
+    item.RequestedQuantityUnit = unit;
+  }
+
   if (priceConditionType) {
     const unitPrice = normalizeNumber(lineItem?.hs_effective_unit_price ?? lineItem?.price, null);
 
@@ -194,6 +225,11 @@ export function buildS4QuotationItem({
         ConditionType: priceConditionType,
         ConditionRateValue: String(unitPrice),
         ...(transactionCurrency ? { ConditionCurrency: transactionCurrency } : {}),
+        // The rate is per ONE unit of the product: without this SAP prices the manual condition per
+        // the pricing unit of the automatic record (e.g. 1000 KG).
+        ...(unit && unitOptions?.priceUnit === true
+          ? { ConditionQuantity: '1', ConditionQuantityUnit: unit }
+          : {}),
       }];
     }
   }
@@ -280,6 +316,7 @@ export function buildS4QuotationPayload({
   warehouseFields = [],
   salesPersonId = null,
   deal = null,
+  unitContext = null,
   logger = null,
   now = new Date(),
 }) {
@@ -298,6 +335,8 @@ export function buildS4QuotationPayload({
     warehouseFields,
     priceConditionType: salesDocumentConfig?.priceConditionType ?? null,
     transactionCurrency,
+    unitOptions: unitContext?.unitOptions ?? null,
+    unitsByMaterial: unitContext?.unitsByMaterial ?? null,
     logger,
   });
 
@@ -347,6 +386,7 @@ export function buildS4QuotationPayload({
 export default {
   buildS4QuotationPayload,
   buildS4QuotationItem,
+  collectS4Materials,
   resolveS4Plant,
   resolveS4HeaderFieldValue,
   resolveS4RequiredHeaderFields,
