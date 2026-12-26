@@ -372,3 +372,18 @@ Opt-in mode (off by default) of the existing `s4SelectedWarehouseStock` document
       "batchFilterByPlant": { "P100": { "exclude": ["B-999"] } }
     }
 }}
+
+Detail: s4SelectedWarehouseStock.stockNotices (S/4 line item prices flow, autoStock mode)
+Two opt-in notices (both off by default) written as a HubSpot note on the deal, in the seller's words (no codes, no technical text). They sit in the same `s4SelectedWarehouseStock` document, next to `autoStock`, and only work while `autoStock` is active; each switch is on only with the literal boolean `true` under `enabled`. Without the block, or with any other value, nothing changes for the tenant: no note, no extra read, same audit.
+- `noStock` (INV-09, "sin stock"): SAP answered and the product has NO available stock in the allowed warehouses of the plant (total 0, empty detail, exactly as autoStock already writes it). The note says which products and which company (the plant, = the deal's sales organization). Counts what autoStock counts: free-use stock, allowed warehouses, no expired batches (unless `includeExpired`).
+- `unavailable` (INV-10, "inventario no disponible por el momento"): the stock read failed with a timeout, a connection error or a 5xx reply. The price is written as always, the quotation is not blocked, and the stock properties are neither cleared nor written as 0 (the previous values stay). The note says the stock shown may not be up to date. A 4xx reply, or any error that is not a SAP communication failure, does not count as "SAP did not answer" and gets no note.
+Both are ONE note per event, however many lines are affected, listing each product once (up to 15, then "y N más"). They reuse the price-note notifier, so they need `requireMessageHS` on, like the price notes. The same notice is not written again when the previous price event of the deal already wrote it (same kind, plant and set of products); it is written again when the set changes, when it went away and came back, or when the previous note was not really created. A failed note is logged and audited (`selectedWarehouseStock.stockNotice.noteWritten`) and never fails the price or the stock. If SAP is down so completely that the price cannot be read either, the run fails before the stock is read: only the existing price failure note is written and no stock notice is.
+
+{ "key": "s4SelectedWarehouseStock", "value": {
+    "isActive": true,
+    "autoStock": { "isActive": true },
+    "stockNotices": {
+      "noStock": { "enabled": true },
+      "unavailable": { "enabled": true }
+    }
+}}

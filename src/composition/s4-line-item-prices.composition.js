@@ -13,6 +13,7 @@ import S4LineItemStockAdapter from '#infrastructure/sap/products/S4LineItemStock
 import S4SelectedWarehouseStockAdapter from '#infrastructure/sap/products/S4SelectedWarehouseStockAdapter.js';
 import S4SelectedWarehouseBatchAdapter from '#infrastructure/sap/products/S4SelectedWarehouseBatchAdapter.js';
 import SelectedWarehouseStockConfigRepository from '#infrastructure/config/SelectedWarehouseStockConfigRepository.js';
+import LineItemStockNoticeHistoryRepository from '#infrastructure/repositories/LineItemStockNoticeHistoryRepository.js';
 import syncLogAdapter from '#infrastructure/sync/SyncLogAdapter.js';
 import requestTenantModelsAdapter from '#infrastructure/tenants/RequestTenantModelsAdapter.js';
 import s4PriceListLineItemPriceWebhookService from '#infrastructure/webhook/s4PriceListLineItemPriceWebhook.service.js';
@@ -69,6 +70,9 @@ export function buildSyncS4LineItemPrices({
     selectedWarehouseStockResolver: new S4SelectedWarehouseStockAdapter(),
     // Batch expiry of the selected warehouse (opt-in via `batchExpiry` inside that same config).
     selectedWarehouseBatchResolver: new S4SelectedWarehouseBatchAdapter(),
+    // Previous stock notice of the deal, so the same notice is not written twice (opt-in via
+    // `stockNotices` inside that same config). Explicit: without it the notice repeats every event.
+    stockNoticeHistory: new LineItemStockNoticeHistoryRepository(),
     logger,
   });
 }

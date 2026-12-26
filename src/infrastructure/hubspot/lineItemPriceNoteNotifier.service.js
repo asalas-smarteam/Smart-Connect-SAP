@@ -27,17 +27,21 @@ export function buildNotifyLineItemPriceOutcome({
       // Sin token o sin dealId la nota es imposible: pasa cuando el fallo ocurrió ANTES de
       // resolver las credenciales, y ahí el error ya quedó en el SyncLog y en el WebhookEvent.
       if (!body || !token || !dealId) {
-        return;
+        return false;
       }
 
       const config = await getWebhookFailureNotificationConfig({ tenantModels });
 
       if (!config.requireMessageHS) {
-        return;
+        return false;
       }
 
       const note = await hubspotClient.createNote(token, { body });
       await hubspotClient.associateObjectsDefault(token, 'note', note.id, 'deal', dealId);
+
+      // true only when the note exists AND is on the deal. The price callers ignore it; the stock
+      // notice uses it to remember that the seller really got the note.
+      return true;
     } catch (error) {
       logger.error?.({
         msg: 'Failed to write the line item price note to the HubSpot deal',
@@ -45,6 +49,8 @@ export function buildNotifyLineItemPriceOutcome({
         dealId,
         error: error.message,
       });
+
+      return false;
     }
   };
 }
