@@ -1,5 +1,7 @@
 import {
   STOCK_NOTICE_KINDS,
+  buildPriceOutageSignature,
+  buildPriceOutageStockLine,
   buildStockNoticeBody,
   buildStockNoticeSignature,
   isSapUnavailableError,
@@ -123,8 +125,49 @@ describe('buildStockNoticeBody', () => {
         '<p><strong>Inventario: no disponible por el momento</strong></p>'
         + '<p>No se pudo consultar el inventario de la sociedad TMDO en este momento.'
         + ' El stock que se muestra en la línea de <strong>30000585</strong> puede no estar al día.</p>'
-        + '<p>Podés seguir cotizando. Volvé a guardar una línea más tarde para actualizar el stock.</p>'
+        + '<p>Puedes seguir cotizando. Vuelve a guardar una línea más tarde para actualizar el stock.</p>'
       );
+  });
+
+  it('total outage paragraph: SAP did not answer, no inventory check, stock may be out of date', () => {
+    expect(buildPriceOutageStockLine()).toBe(
+      '<p>SAP no respondió en este momento, por eso tampoco se pudo consultar el inventario.'
+      + ' El stock que se muestra en las líneas puede no estar al día.'
+      + ' Vuelve a guardar una línea más tarde para actualizar precios y stock.</p>'
+    );
+  });
+
+  // Sellers in the Dominican Republic and Guatemala read these: neutral Spanish, no voseo.
+  it('has no voseo in any of the new texts', () => {
+    const texts = [
+      buildStockNoticeBody({ kind: 'noStock', plant: 'TMDO', products: ['A'] }),
+      buildStockNoticeBody({ kind: 'noStock', plant: 'TMDO', products: ['A', 'B'] }),
+      buildStockNoticeBody({ kind: 'unavailable', plant: 'TMDO', products: ['A'] }),
+      buildStockNoticeBody({ kind: 'unavailable', plant: 'TMDO', products: ['A', 'B'] }),
+      buildPriceOutageStockLine(),
+    ].map((text) => text.replace(/<[^>]+>/g, ' '));
+    // "vos" and the usual voseo verb forms (podés, tenés, volvé, guardá, seguí...). An explicit list on
+    // purpose: a generic "-és/-ás" pattern would flag "más" and "después".
+    const voseo = new RegExp(
+      '(?<![\\p{L}])(vos|pod[eé]s|ten[eé]s|quer[eé]s|sab[eé]s|volv[eé]|guard[aá]|segu[ií]|complet[aá]'
+      + '|revis[aá]|dej[aá]|prob[aá]|intent[aá]|esper[aá]|corr[eé]g[ií]|mir[aá]|escrib[ií]|ven[ií])(?![\\p{L}])',
+      'iu'
+    );
+
+    // The check itself has to catch the old wording, or it protects nothing.
+    expect('Podés seguir cotizando. Volvé a guardar').toMatch(voseo);
+    expect('Puedes seguir cotizando. Vuelve a guardar una línea más tarde').not.toMatch(voseo);
+
+    for (const text of texts) {
+      expect(text).not.toMatch(voseo);
+    }
+  });
+
+  it('the outage signature does not depend on case and is not the signature of a product notice', () => {
+    expect(buildPriceOutageSignature('p100')).toBe(buildPriceOutageSignature('P100'));
+    expect(buildPriceOutageSignature('P100')).toBe('unavailable|P100|');
+    expect(buildPriceOutageSignature('P100'))
+      .not.toBe(buildStockNoticeSignature({ kind: 'unavailable', plant: 'P100', products: ['A'] }));
   });
 
   it('keeps the two cases apart: different headlines, and no technical text in either', () => {

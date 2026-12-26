@@ -12,6 +12,8 @@ import {
   buildStockNoticeBody,
   buildStockNoticeSignature,
   isSapUnavailableError,
+  buildPriceOutageSignature,
+  buildPriceOutageStockLine,
 } from '#domain/warehouses/stock-notice.service.js';
 import {
   buildSelectedWarehouseStockKey,
@@ -604,6 +606,73 @@ export class SyncS4LineItemPricesByPriceList {
         dealId,
         error: error.message,
       });
+    }
+  }
+
+  // Total SAP outage (INV-10 completed): the price read fails first and the stock is never reached,
+  // so the only note of the event is the price failure note. With `stockNotices.unavailable` on and
+  // ONLY when the cause is "SAP did not answer" (timeout, connection, 5xx; never a 4xx or a code
+  // error, and never a HubSpot failure: the failed call must be a recorded SAP call), that same note
+  // gets one more paragraph. No second note.
+  //
+  // Returns null (note untouched, exactly as before) or `{ line, notice, skip }`. `skip` is true when
+  // the previous event of the deal already wrote this same outage note: HubSpot redelivers a failed
+  // event, and without this every retry would stack another identical note. NUNCA lanza.
+  async resolvePriceOutageStockNotice({
+    error, callRecorder, tenantModels, tenantKey, dealId, plant,
+  }) {
+    try {
+      if (!this.selectedWarehouseConfigRepository || !plant || !isSapUnavailableError(error)) {
+        return null;
+      }
+
+      const failedSapCall = callRecorder.calls.some((call) => call?.ok === false
+        && call.target === 'sap'
+        && (call.error === error || call.error?.message === error?.message));
+
+      if (!failedSapCall) {
+        return null;
+      }
+
+      const config = await this.selectedWarehouseConfigRepository.getConfig({ tenantModels });
+
+      if (!config?.stockNotices?.unavailable) {
+        return null;
+      }
+
+      const notice = {
+        kind: 'unavailable', plant, products: [], source: 'priceFailure',
+        signature: buildPriceOutageSignature(plant), noteWritten: false,
+      };
+      let previous = null;
+
+      try {
+        previous = await this.stockNoticeHistory?.readLast({ tenantModels, dealId }) ?? null;
+      } catch (historyError) {
+        // Fail open: a repeated note is better than a lost one.
+        this.logger.warn?.({
+          msg: 'S4 line item prices: could not read the previous stock notice; writing it again',
+          tenantKey,
+          dealId,
+          error: historyError.message,
+        });
+      }
+
+      const skip = previous?.noteWritten === true && previous.signature === notice.signature;
+
+      if (skip) {
+        Object.assign(notice, { noteWritten: true, skipped: 'unchanged' });
+      }
+
+      return { line: buildPriceOutageStockLine(), notice, skip };
+    } catch (resolveError) {
+      this.logger.warn?.({
+        msg: 'S4 line item prices: could not evaluate the stock notice of a total SAP outage',
+        tenantKey,
+        dealId,
+        error: resolveError.message,
+      });
+      return null;
     }
   }
 
@@ -1475,21 +1544,47 @@ export class SyncS4LineItemPricesByPriceList {
         endpoint: error?.details?.endpoint ?? null,
       };
 
-      error.lineItemPriceAudit = this.buildLineItemPriceAudit({
+      // Null unless the tenant turned `stockNotices.unavailable` on AND SAP did not answer.
+      const outage = await this.resolvePriceOutageStockNotice({
+        error, callRecorder, tenantModels, tenantKey, dealId, plant: salesOrganization,
+      });
+
+      const buildErrorAudit = () => this.buildLineItemPriceAudit({
         ...auditTrail,
         droppedCalls: callRecorder.droppedCalls,
       });
-      await this.notifyLineItemPriceOutcome({
-        tenantModels,
-        tenantKey,
-        token: hubspotToken,
-        dealId,
-        body: buildLineItemPriceNoteBody({
-          ...noteContext,
-          skippedLineItems: auditTrail.rounds[0]?.skippedLineItems ?? [],
-          fatalErrorMessage: error.message,
-        }),
-      });
+
+      error.lineItemPriceAudit = buildErrorAudit();
+
+      if (!outage?.skip) {
+        const noteWritten = await this.notifyLineItemPriceOutcome({
+          tenantModels,
+          tenantKey,
+          token: hubspotToken,
+          dealId,
+          body: buildLineItemPriceNoteBody({
+            ...noteContext,
+            skippedLineItems: auditTrail.rounds[0]?.skippedLineItems ?? [],
+            fatalErrorMessage: error.message,
+            ...(outage ? { stockUnavailableLine: outage.line } : {}),
+          }),
+        });
+
+        if (outage) {
+          outage.notice.noteWritten = noteWritten === true;
+        }
+      }
+
+      if (outage) {
+        // The record the next retry reads to know this note already went out.
+        const round = auditTrail.rounds[0] ?? (auditTrail.rounds[0] = {});
+
+        round.selectedWarehouseStock = {
+          ...(round.selectedWarehouseStock ?? {}),
+          stockNotice: outage.notice,
+        };
+        error.lineItemPriceAudit = buildErrorAudit();
+      }
 
       error.syncLogWebhookErrors = [
         this.buildWebhookSyncErrorEntry({

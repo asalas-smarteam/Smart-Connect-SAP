@@ -1,5 +1,7 @@
 import { jest } from '@jest/globals';
 import SyncS4LineItemPricesByPriceList from '../../../src/application/use-cases/SyncS4LineItemPricesByPriceList.js';
+import { buildLineItemPriceNoteBody } from '../../../src/domain/prices/lineItemPriceNote.service.js';
+import { buildPriceOutageStockLine } from '../../../src/domain/warehouses/stock-notice.service.js';
 import { createSapCallRecorder } from '../../../src/infrastructure/sap/sapCallRecorder.js';
 import { normalizeSelectedWarehouseStockConfig } from '../../../src/domain/warehouses/selected-warehouse-stock.service.js';
 
@@ -46,8 +48,15 @@ function build({
   notifier = jest.fn(async () => true),
   candidates = CANDIDATES,
   sapDownError = null,
+  updateError = null,
+  getConfig = null,
 } = {}) {
-  const updateLineItems = jest.fn(async () => ({ payload: {}, response: { results: [{ id: '1' }] } }));
+  const updateLineItems = jest.fn(async () => {
+    if (updateError) {
+      throw updateError;
+    }
+    return { payload: {}, response: { results: [{ id: '1' }] } };
+  });
   const logger = { warn: jest.fn(), info: jest.fn() };
   const useCase = new SyncS4LineItemPricesByPriceList({
     credentialRepository: {
@@ -82,7 +91,7 @@ function build({
     dateProvider: () => new Date('2026-12-14T10:00:00.000Z'),
     logger,
     listWritableLineItemPropertyNames: async () => WRITABLE,
-    selectedWarehouseConfigRepository: { getConfig: jest.fn(async () => config) },
+    selectedWarehouseConfigRepository: { getConfig: getConfig ?? jest.fn(async () => config) },
     selectedWarehouseStockResolver: { resolveStock: jest.fn(async () => new Map()) },
     selectedWarehouseBatchResolver: {
       resolveBatchRows: jest.fn(async () => {
@@ -250,15 +259,203 @@ describe('INV-10: SAP did not answer', () => {
 });
 
 describe('SAP down so completely that the price cannot be read either', () => {
-  it('fails as it does today: only the price failure note goes out, no stock notice and no stock read', async () => {
-    const { useCase, notifier, updateLineItems } = build({ sapDownError: timeout() });
+  const OUTAGE_LINE = buildPriceOutageStockLine();
+  const ON = configWith({ unavailable: { enabled: true } });
+  const priceNoteBodies = (notifier) => notifier.mock.calls.map(([call]) => call.body);
 
-    await expect(useCase.execute(payload([line('1', 'MAT1')]), CONTEXT)).rejects.toThrow('timeout of 30000ms exceeded');
+  // What the tenant gets today (and with the option off): the technical price note, nothing else.
+  const todaysNote = (message) => buildLineItemPriceNoteBody({
+    customer: 'C1', newCustomer: false, salesArea: null, priceListType: null, reasonCode: null,
+    customerSalesAreas: [], skippedLineItems: [], fatalErrorMessage: message,
+  });
 
-    expect(stockBodies(notifier)).toHaveLength(0);
+  it('with the option on, the SAME price failure note says SAP did not answer: one note, not two', async () => {
+    const { useCase, notifier, updateLineItems } = build({ config: ON, sapDownError: timeout() });
+
+    await expect(useCase.execute(payload([line('1', 'MAT1')]), CONTEXT))
+      .rejects.toThrow('timeout of 30000ms exceeded');
+
     expect(notifier).toHaveBeenCalledTimes(1);
-    expect(notifier.mock.calls[0][0].body).toContain('Precios de SAP: no se pudieron actualizar');
+    const [body] = priceNoteBodies(notifier);
+
+    expect(body).toBe(todaysNote('timeout of 30000ms exceeded') + OUTAGE_LINE);
+    expect(body).toContain('Precios de SAP: no se pudieron actualizar');
+    expect(body).toContain('SAP no respondió en este momento');
+    expect(body).toContain('se pudo consultar el inventario');
+    expect(body).toContain('puede no estar al día');
+    // No stock notice of its own, and nothing is written to the lines (stock neither cleared nor 0).
+    expect(stockBodies(notifier)).toHaveLength(0);
     expect(updateLineItems).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a timeout', timeout()],
+    ['a refused connection', Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' })],
+    ['a 502', httpError(502)],
+    ['a 503', httpError(503)],
+  ])('adds the paragraph with %s', async (_name, error) => {
+    const { useCase, notifier } = build({ config: ON, sapDownError: error });
+
+    await expect(useCase.execute(payload([line('1', 'MAT1')]), CONTEXT)).rejects.toThrow(error.message);
+
+    expect(priceNoteBodies(notifier)).toEqual([todaysNote(error.message) + OUTAGE_LINE]);
+  });
+
+  it('keeps what the failure does today: same error thrown, same fatal audit, no price write', async () => {
+    const { useCase } = build({ config: ON, sapDownError: timeout() });
+
+    const error = await useCase.execute(payload([line('1', 'MAT1')]), CONTEXT).catch((caught) => caught);
+
+    expect(error.message).toBe('timeout of 30000ms exceeded');
+    expect(error.lineItemPriceAudit.fatalError).toEqual(
+      expect.objectContaining({ message: 'timeout of 30000ms exceeded' })
+    );
+    expect(error.syncLogWebhookErrors).toHaveLength(1);
+    expect(error.lineItemPriceAudit.rounds[0].selectedWarehouseStock.stockNotice).toEqual(
+      expect.objectContaining({
+        kind: 'unavailable', plant: 'P100', products: [], source: 'priceFailure', noteWritten: true,
+      })
+    );
+  });
+
+  describe.each([
+    ['no stockNotices block', configWith(null)],
+    ['only noStock on', configWith({ noStock: { enabled: true } })],
+    ['both switches false', configWith({ noStock: { enabled: false }, unavailable: { enabled: false } })],
+    ['non-boolean switches', configWith({ unavailable: { enabled: 'true' } })],
+  ])('with the option off (%s)', (_name, config) => {
+    it('the note is identical to today, and nothing extra is read or recorded', async () => {
+      const history = { readLast: jest.fn(async () => null) };
+      const { useCase, notifier } = build({ config, sapDownError: timeout(), history });
+
+      const error = await useCase.execute(payload([line('1', 'MAT1')]), CONTEXT).catch((caught) => caught);
+
+      expect(priceNoteBodies(notifier)).toEqual([todaysNote('timeout of 30000ms exceeded')]);
+      expect(history.readLast).not.toHaveBeenCalled();
+      expect(error.lineItemPriceAudit.rounds).toEqual([]);
+    });
+  });
+
+  it.each([
+    ['a 400', httpError(400)],
+    ['a 401', httpError(401)],
+    ['a 404', httpError(404)],
+    ['a code error', new TypeError('x is not a function')],
+  ])('with %s the note is identical to today, even with the option on', async (_name, error) => {
+    const { useCase, notifier } = build({ config: ON, sapDownError: error });
+
+    const caught = await useCase.execute(payload([line('1', 'MAT1')]), CONTEXT).catch((e) => e);
+
+    expect(priceNoteBodies(notifier)).toEqual([todaysNote(error.message)]);
+    expect(caught.lineItemPriceAudit.rounds).toEqual([]);
+  });
+
+  it('a HubSpot 5xx is not "SAP did not answer": no paragraph', async () => {
+    const { useCase, notifier } = build({ config: ON, updateError: httpError(503) });
+
+    await expect(useCase.execute(payload([line('1', 'MAT1')]), CONTEXT)).rejects.toThrow('503');
+
+    // The failure happens after the sales area was resolved, so the note carries that context; what
+    // matters is that it is the plain price failure note, without the outage paragraph.
+    const bodies = priceNoteBodies(notifier);
+
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0]).toContain('Precios de SAP: no se pudieron actualizar');
+    expect(bodies[0]).toContain('Motivo: Request failed with status code 503');
+    expect(bodies[0]).not.toContain('SAP no respondió');
+    expect(bodies[0].endsWith(OUTAGE_LINE)).toBe(false);
+  });
+
+  it('does not touch the note when the config cannot be read', async () => {
+    const getConfig = jest.fn(async () => { throw new Error('mongo down'); });
+    const { useCase, notifier } = build({ getConfig, sapDownError: timeout() });
+
+    await expect(useCase.execute(payload([line('1', 'MAT1')]), CONTEXT))
+      .rejects.toThrow('timeout of 30000ms exceeded');
+
+    expect(priceNoteBodies(notifier)).toEqual([todaysNote('timeout of 30000ms exceeded')]);
+  });
+
+  describe('retries of the same outage', () => {
+    const chain = () => {
+      let last = null;
+      return {
+        remember: (error) => {
+          last = error?.lineItemPriceAudit?.rounds?.[0]?.selectedWarehouseStock?.stockNotice ?? last;
+        },
+        readLast: jest.fn(async () => last),
+      };
+    };
+
+    it('do not repeat the note: the first one goes out, the retries are skipped, the error is still thrown', async () => {
+      const history = chain();
+      const bodies = [];
+      const errors = [];
+
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const { useCase, notifier } = build({ config: ON, sapDownError: timeout(), history });
+        const error = await useCase.execute(payload([line('1', 'MAT1')]), CONTEXT).catch((e) => e);
+
+        history.remember(error);
+        errors.push(error);
+        bodies.push(...priceNoteBodies(notifier));
+      }
+
+      expect(bodies).toEqual([todaysNote('timeout of 30000ms exceeded') + OUTAGE_LINE]);
+      // Every retry still fails exactly as before (HubSpot keeps redelivering, the price is untouched).
+      expect(errors.map((error) => error.message)).toEqual(Array(3).fill('timeout of 30000ms exceeded'));
+      expect(errors[1].lineItemPriceAudit.rounds[0].selectedWarehouseStock.stockNotice)
+        .toEqual(expect.objectContaining({ noteWritten: true, skipped: 'unchanged' }));
+      expect(errors[2].skipRedelivery).toBe(errors[0].skipRedelivery);
+    });
+
+    it('write it again when the first note was never really created', async () => {
+      const history = chain();
+      const first = build({ config: ON, sapDownError: timeout(), history, notifier: jest.fn(async () => false) });
+      history.remember(await first.useCase.execute(payload([line('1', 'MAT1')]), CONTEXT).catch((e) => e));
+
+      const second = build({ config: ON, sapDownError: timeout(), history });
+      await second.useCase.execute(payload([line('1', 'MAT1')]), CONTEXT).catch(() => {});
+
+      expect(priceNoteBodies(second.notifier)).toEqual([todaysNote('timeout of 30000ms exceeded') + OUTAGE_LINE]);
+    });
+
+    it('write it again after SAP came back in between', async () => {
+      const history = chain();
+      const down = build({ config: ON, sapDownError: timeout(), history });
+      history.remember(await down.useCase.execute(payload([line('1', 'MAT1')]), CONTEXT).catch((e) => e));
+
+      // SAP is back: a successful event leaves its own record (nothing to tell), which resets the chain.
+      const ok = build({ config: ON, history });
+      const result = await ok.useCase.execute(payload([line('1', 'MAT1')]), CONTEXT);
+      history.remember({ lineItemPriceAudit: result.audit });
+
+      const downAgain = build({ config: ON, sapDownError: timeout(), history });
+      await downAgain.useCase.execute(payload([line('1', 'MAT1')]), CONTEXT).catch(() => {});
+
+      expect(priceNoteBodies(downAgain.notifier)).toEqual([todaysNote('timeout of 30000ms exceeded') + OUTAGE_LINE]);
+    });
+
+    it('fail open: if the history cannot be read, the note goes out', async () => {
+      const history = { readLast: jest.fn(async () => { throw new Error('mongo down'); }) };
+      const { useCase, notifier } = build({ config: ON, sapDownError: timeout(), history });
+
+      await useCase.execute(payload([line('1', 'MAT1')]), CONTEXT).catch(() => {});
+
+      expect(priceNoteBodies(notifier)).toEqual([todaysNote('timeout of 30000ms exceeded') + OUTAGE_LINE]);
+    });
+
+    it('with the option off every retry writes the note, exactly as today', async () => {
+      const bodies = [];
+
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const { useCase, notifier } = build({ config: configWith(null), sapDownError: timeout() });
+        await useCase.execute(payload([line('1', 'MAT1')]), CONTEXT).catch(() => {});
+        bodies.push(...priceNoteBodies(notifier));
+      }
+
+      expect(bodies).toEqual(Array(2).fill(todaysNote('timeout of 30000ms exceeded')));
+    });
   });
 });
 

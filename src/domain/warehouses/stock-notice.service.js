@@ -114,10 +114,25 @@ export function buildStockNoticeBody({ kind, plant, products }) {
       + `<p>No se pudo consultar el inventario de la sociedad ${company} en este momento.`
       + ` El stock que se muestra en ${single ? 'la línea' : 'las líneas'} de ${described}`
       + ' puede no estar al día.</p>'
-      + '<p>Podés seguir cotizando. Volvé a guardar una línea más tarde para actualizar el stock.</p>';
+      + '<p>Puedes seguir cotizando. Vuelve a guardar una línea más tarde para actualizar el stock.</p>';
   }
 
   return null;
+}
+
+// SAP down so completely that the PRICE read fails first: the stock is never reached. Instead of a
+// second note, this paragraph completes the price failure note that already goes out (one note per
+// event). Neutral Spanish (sellers in several countries): no voseo.
+export function buildPriceOutageStockLine() {
+  return '<p>SAP no respondió en este momento, por eso tampoco se pudo consultar el inventario.'
+    + ' El stock que se muestra en las líneas puede no estar al día.'
+    + ' Vuelve a guardar una línea más tarde para actualizar precios y stock.</p>';
+}
+
+// Identity of that outage notice, in the same record the stock notices use (no products: it covers
+// the whole deal).
+export function buildPriceOutageSignature(plant) {
+  return buildStockNoticeSignature({ kind: STOCK_NOTICE_KINDS.unavailable, plant, products: [] });
 }
 
 export default {
@@ -126,4 +141,6 @@ export default {
   isSapUnavailableError,
   buildStockNoticeSignature,
   buildStockNoticeBody,
+  buildPriceOutageStockLine,
+  buildPriceOutageSignature,
 };
