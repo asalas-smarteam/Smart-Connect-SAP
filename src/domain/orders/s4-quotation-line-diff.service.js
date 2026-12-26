@@ -40,13 +40,18 @@ function resolveLineItemId(lineItem) {
 }
 
 // A real quotation can carry two elements of the price condition: the automatic one SAP priced
-// (ConditionIsManuallyChanged false) and the manual one this integration sent (true). The manual one
-// is the one to edit; patching the automatic one would not change the price the document uses.
-// Without a manual flag (older reads) the first element is kept, as before.
-function findPriceElement(item, priceConditionType) {
+// (ConditionIsManuallyChanged false) and the manual one this integration sent (true). With
+// `preferManual` (only when s4SalesDocument.priceUnit is on) the manual one is chosen, falling back
+// to the first element when none is flagged. Without it the first element of the condition type is
+// used, exactly as before the unit options existed.
+function findPriceElement(item, priceConditionType, { preferManual = false } = {}) {
   const elements = (item?.pricing ?? []).filter((element) => element.conditionType === priceConditionType);
 
-  return elements.find((element) => element.isManual === true) ?? elements[0] ?? null;
+  if (preferManual) {
+    return elements.find((element) => element.isManual === true) ?? elements[0] ?? null;
+  }
+
+  return elements[0] ?? null;
 }
 
 // Compares the deal's CURRENT line items against the quotation as SAP has it now and returns the
@@ -75,6 +80,7 @@ export function planS4QuotationLineChanges({ linkLines, sapItems, lineItems, ite
   }
 
   const { priceConditionType } = itemContext;
+  const preferManual = itemContext.unitOptions?.priceUnit === true;
   const updates = [];
   const removals = new Set();
   const pendingAdditions = [];
@@ -130,7 +136,7 @@ export function planS4QuotationLineChanges({ linkLines, sapItems, lineItems, ite
       }
 
       if (priceConditionType && desired.price !== null) {
-        const element = findPriceElement(current, priceConditionType);
+        const element = findPriceElement(current, priceConditionType, { preferManual });
         if (!element) {
           throw new PermanentWebhookError(
             `S/4 quotation item ${current.lineNum} has no ${priceConditionType} price condition to update; the price cannot be changed`
@@ -190,6 +196,7 @@ export function buildS4LinkLinesFromQuotation({
   additions,
   lineItems,
   priceConditionType,
+  preferManualPrice = false,
 }) {
   const idByAddedLineNum = new Map((additions ?? []).map((added) => [added.lineNum, added.hubspotLineItemId]));
   const previousByLineNum = new Map();
@@ -206,7 +213,7 @@ export function buildS4LinkLinesFromQuotation({
       ?? toNonEmptyString(previousByLineNum.get(item.lineNum)?.hubspotLineItemId)
       ?? null;
     const lineItem = hubspotLineItemId ? lineItemById.get(hubspotLineItemId) : null;
-    const price = priceConditionType ? findPriceElement(item, priceConditionType) : null;
+    const price = priceConditionType ? findPriceElement(item, priceConditionType, { preferManual: preferManualPrice }) : null;
 
     return {
       hubspotLineItemId,

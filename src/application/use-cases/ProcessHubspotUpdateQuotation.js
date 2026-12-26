@@ -15,7 +15,7 @@ import { createNoopSapCallRecorder } from '../services/sap-call-audit.service.js
 import { resolveEventPayload } from '../services/webhook-payload.service.js';
 import { createDocumentAuditTrail, resolveDocumentSlpCode } from './webhookQuotationSupport.js';
 import { normalizeNumber, toNonEmptyString } from '#shared/utils/string.utils.js';
-import { resolveS4QuotationUnitContext } from './s4QuotationUnits.js';
+import { resolveS4QuotationUnitContext, resolveS4UnitOptions } from './s4QuotationUnits.js';
 
 const OPEN_DOCUMENT_STATUS = 'bost_Open';
 
@@ -418,6 +418,7 @@ export class ProcessHubspotUpdateQuotation {
           additions: appliedAdditions,
           lineItems,
           priceConditionType,
+          preferManualPrice: resolveS4UnitOptions(salesDocumentConfig).priceUnit,
         }),
       });
     };

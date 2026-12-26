@@ -308,24 +308,39 @@ describe('update quotation with the unit options', () => {
     expect(salesDocumentAdapter.patchQuotationItemPricing).not.toHaveBeenCalled();
   });
 
-  it('patches the manual ZPR0 among an automatic and a manual one', async () => {
+  const twoElements = () => [sapItem({
+    pricing: [
+      pricing({ rate: 1020, quantity: 1000, step: '10', counter: '1', isManual: false }),
+      pricing({ rate: 1.02, step: '11', counter: '2', isManual: true }),
+    ],
+  })];
+  const priceThree = [{ hubspot_id: 'li-1', hs_sku: 'M1', quantity: '1', price: '3' }];
+
+  it('priceUnit off: patches the first (automatic) ZPR0 and rebuilds the link from it, as on main', async () => {
+    const { useCase, salesDocumentAdapter } = build({ items: twoElements() });
+
+    await useCase.execute({ event: updateEvent(priceThree), tenantModels });
+
+    expect(salesDocumentAdapter.patchQuotationItemPricing).toHaveBeenCalledWith({
+      quotationId: '1', lineNum: 10, step: '10', counter: '1', rate: 3,
+    });
+    expect(useCase.sapDocumentLinkRepository.updateLines.mock.calls[0][0].lines[0].unitPrice).toBe(1020);
+  });
+
+  it('priceUnit on: patches the manual ZPR0 and rebuilds the link from it, also when no unit was found', async () => {
+    const resolveUnits = jest.fn().mockResolvedValue({
+      unitsByMaterial: {}, warnings: [{ code: 'unit_not_found', material: 'M1', message: 'none' }],
+    });
     const { useCase, salesDocumentAdapter } = build({
-      items: [sapItem({
-        pricing: [
-          pricing({ rate: 1020, quantity: 1000, step: '10', counter: '1', isManual: false }),
-          pricing({ rate: 1.02, step: '11', counter: '2', isManual: true }),
-        ],
-      })],
+      config: { priceUnit: { enabled: true } }, items: twoElements(), resolveUnits,
     });
 
-    await useCase.execute({
-      event: updateEvent([{ hubspot_id: 'li-1', hs_sku: 'M1', quantity: '1', price: '3' }]),
-      tenantModels,
-    });
+    await useCase.execute({ event: updateEvent(priceThree), tenantModels });
 
     expect(salesDocumentAdapter.patchQuotationItemPricing).toHaveBeenCalledWith({
       quotationId: '1', lineNum: 10, step: '11', counter: '2', rate: 3,
     });
+    expect(useCase.sapDocumentLinkRepository.updateLines.mock.calls[0][0].lines[0].unitPrice).toBe(1.02);
   });
 
   it('a new line added on edit carries the units', async () => {

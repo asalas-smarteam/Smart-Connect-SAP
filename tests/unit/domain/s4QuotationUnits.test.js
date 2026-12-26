@@ -3,7 +3,7 @@ import {
   buildS4QuotationPayload,
   collectS4Materials,
 } from '../../../src/domain/orders/s4-sales-document-builder.service.js';
-import { planS4QuotationLineChanges } from '../../../src/domain/orders/s4-quotation-line-diff.service.js';
+import { buildS4LinkLinesFromQuotation, planS4QuotationLineChanges } from '../../../src/domain/orders/s4-quotation-line-diff.service.js';
 
 const productMappings = [
   { sourceField: 'ItemCode', targetField: 'hs_sku' },
@@ -190,16 +190,45 @@ describe('planS4QuotationLineChanges units', () => {
       .toEqual({ updates: [], additions: [], removals: [] });
   });
 
-  it('patches the MANUAL ZPR0 element when the item has an automatic and a manual one', () => {
-    const items = [sapItem({
-      pricing: [
-        pricing({ rate: 1020, quantity: 1000, step: '10', counter: '1', isManual: false }),
-        pricing({ rate: 1.02, step: '11', counter: '2', isManual: true }),
-      ],
-    })];
-    const { updates } = plan({ items, lineItems: [{ ...line, price: '3' }] });
+  const twoElements = () => [sapItem({
+    pricing: [
+      pricing({ rate: 1020, quantity: 1000, step: '10', counter: '1', isManual: false }),
+      pricing({ rate: 1.02, step: '11', counter: '2', isManual: true }),
+    ],
+  })];
+
+  it('priceUnit off: the first (automatic) ZPR0 is compared and patched, as on main', () => {
+    const { updates } = plan({ items: twoElements(), lineItems: [{ ...line, price: '3' }] });
+
+    expect(updates).toEqual([{ lineNum: 10, price: 3, pricing: { step: '10', counter: '1' } }]);
+    // The manual one already matches 1.02, but it is not the element looked at.
+    expect(plan({ items: twoElements() }).updates).toEqual([
+      { lineNum: 10, price: 1.02, pricing: { step: '10', counter: '1' } },
+    ]);
+  });
+
+  it('priceUnit on: the MANUAL ZPR0 is chosen, also when no unit was found', () => {
+    const context = { unitOptions: { priceUnit: true }, unitsByMaterial: {} };
+    const { updates } = plan({ items: twoElements(), lineItems: [{ ...line, price: '3' }], context });
 
     expect(updates).toEqual([{ lineNum: 10, price: 3, pricing: { step: '11', counter: '2' } }]);
+    expect(plan({ items: twoElements(), context }).updates).toEqual([]);
+  });
+
+  it('priceUnit on only through quantityUnit does not switch the element', () => {
+    const context = { unitOptions: { quantityUnit: true }, unitsByMaterial: {} };
+
+    expect(plan({ items: twoElements(), lineItems: [{ ...line, price: '3' }], context }).updates[0].pricing)
+      .toEqual({ step: '10', counter: '1' });
+  });
+
+  it('link rebuild: unitPrice comes from the first element off, from the manual one on', () => {
+    const rebuild = (extra) => buildS4LinkLinesFromQuotation({
+      items: twoElements(), previousLines: link, additions: [], lineItems: [line], priceConditionType: 'ZPR0', ...extra,
+    })[0].unitPrice;
+
+    expect(rebuild({})).toBe(1020);
+    expect(rebuild({ preferManualPrice: true })).toBe(1.02);
   });
 
   it('keeps the first ZPR0 element when none is flagged manual (as today)', () => {
