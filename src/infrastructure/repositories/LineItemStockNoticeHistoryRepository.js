@@ -11,6 +11,7 @@
 // Fail-open by contract (the caller catches): a read error means the notice is written, because a
 // repeated note is better than a lost one.
 const STOCK_NOTICE_PATH = 'audit.rounds.selectedWarehouseStock.stockNotice';
+const PRICE_NOTE_PATH = 'audit.rounds.priceNote';
 
 export class LineItemStockNoticeHistoryRepository {
   async readLast({ tenantModels, dealId } = {}) {
@@ -29,6 +30,27 @@ export class LineItemStockNoticeHistoryRepository {
     const rounds = Array.isArray(document?.audit?.rounds) ? document.audit.rounds : [];
 
     return rounds.map((round) => round?.selectedWarehouseStock?.stockNotice).find(Boolean) ?? null;
+  }
+
+  // Same idea for the price note (`s4PriceList.sellerNotes`): the record the previous event of the
+  // deal left in `audit.rounds[0].priceNote` = `{ kind, signature, noteWritten }`. An empty
+  // signature means that event had nothing to tell. Fail-open by contract, like `readLast`.
+  async readLastPriceNote({ tenantModels, dealId } = {}) {
+    const Event = tenantModels?.LineItemPriceWebhookEvent;
+    const id = dealId === null || typeof dealId === 'undefined' ? '' : String(dealId).trim();
+
+    if (!Event || !id) {
+      return null;
+    }
+
+    const document = await Event.findOne(
+      { dealId: id, [`${PRICE_NOTE_PATH}.signature`]: { $exists: true } },
+      { [PRICE_NOTE_PATH]: 1 }
+    ).sort({ createdAt: -1 }).lean();
+
+    const rounds = Array.isArray(document?.audit?.rounds) ? document.audit.rounds : [];
+
+    return rounds.map((round) => round?.priceNote).find(Boolean) ?? null;
   }
 }
 

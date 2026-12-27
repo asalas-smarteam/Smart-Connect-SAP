@@ -7,7 +7,7 @@ import { toNonEmptyString } from '#shared/utils/string.utils.js';
 // Puro a propósito (ni HubSpot ni Mongo acá): el texto es lo que hay que poder revisar sin
 // levantar nada, y así el caso de uso no tiene que armar HTML.
 
-function escapeHtml(value) {
+export function escapeHtml(value) {
   return String(value ?? '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
@@ -22,7 +22,7 @@ function describeSalesArea(salesArea) {
   ].map((part) => toNonEmptyString(part) ?? '-').join('/');
 }
 
-function buildContextLine({ customer, salesArea, priceListType }) {
+export function buildContextLine({ customer, salesArea, priceListType }) {
   const parts = [];
 
   if (toNonEmptyString(customer)) {
@@ -47,7 +47,7 @@ function buildContextLine({ customer, salesArea, priceListType }) {
 // Áreas que el cliente SÍ tiene en SAP. Es lo único que le dice al asesor qué poner en el
 // negocio, así que cuando no se pudieron leer se omite la frase entera en lugar de dejar un
 // "las áreas son:" colgando.
-function buildCustomerSalesAreasLine(customerSalesAreas) {
+export function buildCustomerSalesAreasLine(customerSalesAreas) {
   const described = (Array.isArray(customerSalesAreas) ? customerSalesAreas : [])
     .map((area) => {
       const org = toNonEmptyString(area?.salesOrganization);
@@ -72,7 +72,7 @@ function buildCustomerSalesAreasLine(customerSalesAreas) {
 
 // Cliente sin idsap: el asesor tiene que saber que el precio NO es el de un cliente de SAP sino
 // el de la lista por defecto del área, y que se recalculará cuando el cliente exista.
-function buildNewCustomerLine({ salesArea, priceListType, fallbackPriceListType }) {
+export function buildNewCustomerLine({ salesArea, priceListType, fallbackPriceListType }) {
   const list = toNonEmptyString(priceListType);
   const area = salesArea ? ` del área de ventas ${escapeHtml(describeSalesArea(salesArea))}` : '';
   const fallback = toNonEmptyString(fallbackPriceListType);

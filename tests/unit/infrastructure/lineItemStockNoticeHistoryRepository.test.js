@@ -59,3 +59,44 @@ describe('LineItemStockNoticeHistoryRepository', () => {
     expect(findOne).not.toHaveBeenCalled();
   });
 });
+
+describe('LineItemStockNoticeHistoryRepository.readLastPriceNote', () => {
+  const NOTE = { kind: 'partial', signature: '["partial","C1"]', noteWritten: true };
+
+  it('reads the price note record of the most recent event of the deal that recorded one', async () => {
+    const { model, findOne, sort } = fakeModel({ audit: { rounds: [{ priceNote: NOTE }] } });
+
+    const result = await new LineItemStockNoticeHistoryRepository().readLastPriceNote({
+      tenantModels: { LineItemPriceWebhookEvent: model }, dealId: 77,
+    });
+
+    expect(result).toEqual(NOTE);
+    expect(findOne).toHaveBeenCalledWith(
+      { dealId: '77', 'audit.rounds.priceNote.signature': { $exists: true } },
+      { 'audit.rounds.priceNote': 1 }
+    );
+    expect(sort).toHaveBeenCalledWith({ createdAt: -1 });
+  });
+
+  it('returns the empty record too: it is what says "nothing to tell last time"', async () => {
+    const empty = { kind: null, signature: '', noteWritten: false };
+    const { model } = fakeModel({ audit: { rounds: [{ priceNote: empty }] } });
+
+    await expect(new LineItemStockNoticeHistoryRepository().readLastPriceNote({
+      tenantModels: { LineItemPriceWebhookEvent: model }, dealId: '77',
+    })).resolves.toEqual(empty);
+  });
+
+  it('returns null with no earlier record, no model or no deal', async () => {
+    const { model, findOne } = fakeModel(null);
+    const repository = new LineItemStockNoticeHistoryRepository();
+
+    await expect(repository.readLastPriceNote({
+      tenantModels: { LineItemPriceWebhookEvent: model }, dealId: '77',
+    })).resolves.toBeNull();
+    expect(findOne).toHaveBeenCalledTimes(1);
+    await expect(repository.readLastPriceNote({ tenantModels: {}, dealId: '77' })).resolves.toBeNull();
+    await expect(repository.readLastPriceNote()).resolves.toBeNull();
+    expect(findOne).toHaveBeenCalledTimes(1);
+  });
+});

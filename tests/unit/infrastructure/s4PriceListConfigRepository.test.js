@@ -178,4 +178,26 @@ describe('TenantLineItemPriceConfigRepository.resolveS4PriceListConfig', () => {
       expect(await read(value)).not.toHaveProperty('skipFinalRedelivery');
     }
   });
+
+  it('turns the seller notes on only with an explicit sellerNotes.enabled true', async () => {
+    const read = (sellerNotes) => repository.resolveS4PriceListConfig({
+      tenantModels: buildTenantModels({ defaultPriceListType: 'ZC', sellerNotes }),
+    });
+
+    expect((await read({ enabled: true })).sellerNotes).toBe(true);
+    for (const value of [undefined, {}, { enabled: false }, { enabled: 'true' }, true, 'yes']) {
+      expect(await read(value)).not.toHaveProperty('sellerNotes');
+    }
+  });
+
+  it('tags its two configuration errors so the seller note can tell them apart', async () => {
+    const missing = await repository.resolveS4PriceListConfig({ tenantModels: buildTenantModels(null) })
+      .catch((error) => error);
+    const incomplete = await repository.resolveS4PriceListConfig({
+      tenantModels: buildTenantModels({ conditionType: 'ZPR0' }),
+    }).catch((error) => error);
+
+    expect(missing.noteReason).toBe('configMissing');
+    expect(incomplete.noteReason).toBe('configMissing');
+  });
 });
