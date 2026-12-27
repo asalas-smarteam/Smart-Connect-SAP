@@ -10,6 +10,7 @@ describe('buildWebhookEventDispatcher', () => {
     const processHubspotWebhookEvent = stub();
     const processHubspotCreateQuotation = stub();
     const processHubspotUpdateQuotation = stub();
+    const processHubspotDeleteQuotation = stub();
     const processHubspotConvertQuotationToOrder = stub();
     const processHubspotInventoryTransferRequest = stub();
     const processHubspotPurchaseQuotation = stub();
@@ -18,6 +19,7 @@ describe('buildWebhookEventDispatcher', () => {
       processHubspotWebhookEvent,
       processHubspotCreateQuotation,
       processHubspotUpdateQuotation,
+      processHubspotDeleteQuotation,
       processHubspotConvertQuotationToOrder,
       processHubspotInventoryTransferRequest,
       processHubspotPurchaseQuotation,
@@ -26,6 +28,7 @@ describe('buildWebhookEventDispatcher', () => {
     await dispatch({ event: { eventType: 'createDeal' } });
     await dispatch({ event: { eventType: 'createQuotation' } });
     await dispatch({ event: { eventType: 'updateQuotation' } });
+    await dispatch({ event: { eventType: 'deleteQuotation' } });
     await dispatch({ event: { eventType: 'convertQuotationToOrder' } });
     await dispatch({ event: { eventType: 'inventoryTransferRequest' } });
     await dispatch({ event: { eventType: 'purchaseQuotation' } });
@@ -33,6 +36,7 @@ describe('buildWebhookEventDispatcher', () => {
     expect(processHubspotWebhookEvent.execute).toHaveBeenCalledTimes(1);
     expect(processHubspotCreateQuotation.execute).toHaveBeenCalledTimes(1);
     expect(processHubspotUpdateQuotation.execute).toHaveBeenCalledTimes(1);
+    expect(processHubspotDeleteQuotation.execute).toHaveBeenCalledTimes(1);
     expect(processHubspotConvertQuotationToOrder.execute).toHaveBeenCalledTimes(1);
     expect(processHubspotInventoryTransferRequest.execute).toHaveBeenCalledTimes(1);
     expect(processHubspotPurchaseQuotation.execute).toHaveBeenCalledTimes(1);

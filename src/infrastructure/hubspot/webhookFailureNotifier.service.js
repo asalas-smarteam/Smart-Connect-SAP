@@ -21,6 +21,9 @@ export function buildNotifyWebhookFailure({
     tenantModels,
     portalId,
     revertStage = true,
+    // A body the caller already worded (deal note of a flow that owns its texts). Used verbatim:
+    // it skips the seller-note translation, which only knows the creation failures.
+    noteBody = null,
   }) {
     try {
       const config = await getWebhookFailureNotificationConfig({ tenantModels });
@@ -55,10 +58,12 @@ export function buildNotifyWebhookFailure({
 
       // Opt-in per tenant. Off (default): the body is `lastError`, as always. On: the seller version
       // when the failure is one it covers; any other failure keeps `lastError`.
-      const sellerNote = config.sellerFailureNotes === true
+      const sellerNote = noteBody === null && config.sellerFailureNotes === true
         ? buildSellerFailureNote({ error, lastError })
         : null;
-      const note = await hubspotClient.createNote(resolved.token, { body: sellerNote?.body ?? lastError });
+      const note = await hubspotClient.createNote(resolved.token, {
+        body: noteBody ?? sellerNote?.body ?? lastError,
+      });
       await hubspotClient.associateObjectsDefault(resolved.token, 'note', note.id, 'deal', dealId);
 
       if (revertStage && config.requiereReturnStage && config.stageToReturned) {

@@ -210,7 +210,7 @@ function customerLine({ state, cardCode, extra }) {
   }
 
   if (state === CUSTOMER_STATES.existing) {
-    return `El cliente ya existía en SAP${number ? ` (cliente ${escapeHtml(number)})` : ''}.${extra ? ` ${extra}` : ''}`;
+    return `El cliente está en SAP${number ? ` (cliente ${escapeHtml(number)})` : ''}.${extra ? ` ${extra}` : ''}`;
   }
 
   return 'El cliente no se creó en SAP.';

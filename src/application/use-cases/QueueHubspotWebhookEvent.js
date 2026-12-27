@@ -19,7 +19,11 @@ export class QueueHubspotWebhookEvent {
     webhookQueue,
     logger,
     eventType = 'createDeal',
+    // Optional per-tenant switch for an opt-in event type (deleteQuotation): `({ tenantKey }) =>
+    // Promise<boolean>`. Absent for every other event type, which stay always accepted.
+    isEventEnabled = null,
   }) {
+    this.isEventEnabled = isEventEnabled;
     this.activeTenantResolver = activeTenantResolver;
     this.webhookEventRepository = webhookEventRepository;
     this.webhookQueue = webhookQueue;
@@ -63,6 +67,21 @@ export class QueueHubspotWebhookEvent {
       webhook.assertMatchesTenantPortal(tenantPortalId);
     } catch (error) {
       throw validationError(error.message);
+    }
+
+    // Off by default: a tenant that did not turn the event on gets the same answer as for a route
+    // that does not exist, and nothing is stored or enqueued.
+    if (this.isEventEnabled && !(await this.isEventEnabled({ tenantKey: tenantContext.client.tenantKey }))) {
+      this.logger.warn?.({
+        msg: 'HubSpot webhook event is not enabled for this tenant',
+        eventType: this.eventType,
+        tenantId: webhook.tenantId,
+        dealId: webhook.dealId,
+      });
+      throw new ApplicationError('Webhook event is not enabled for this tenant', {
+        code: 'WEBHOOK_EVENT_NOT_ENABLED',
+        statusCode: 404,
+      });
     }
 
     const queueResult = await this.webhookEventRepository.queueWebhookEvent({

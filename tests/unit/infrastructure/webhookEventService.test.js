@@ -46,7 +46,7 @@ describe('DEDUPLICATED_EVENT_TYPES', () => {
 });
 
 describe('findBlockingEvent', () => {
-  it('excluye solo el estado reenviable de la consulta', async () => {
+  it('excluye de la consulta solo el estado reenviable y el liberado por deleteQuotation', async () => {
     const WebhookEvent = buildWebhookEvent();
 
     await findBlockingEvent({ WebhookEvent, eventType: 'createDeal', payload });
@@ -54,7 +54,7 @@ describe('findBlockingEvent', () => {
     expect(WebhookEvent.findOne).toHaveBeenCalledWith({
       eventType: 'createDeal',
       'payload.deal.hs_object_id': 'deal-1',
-      status: { $ne: RESENDABLE_STATUS },
+      status: { $nin: [RESENDABLE_STATUS, 'released'] },
     });
   });
 

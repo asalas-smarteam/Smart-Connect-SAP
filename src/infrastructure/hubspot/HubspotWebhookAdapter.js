@@ -179,6 +179,34 @@ export class HubspotWebhookAdapter {
     return hubspotResponses;
   }
 
+  // Undoes the document-number write-back of updateAfterSap once the SAP document was deleted:
+  // the same two deal properties (the ones the deal mappings send DocEntry / DocNum to) are
+  // written EMPTY, so the deal no longer shows a quotation that does not exist. A tenant that maps
+  // neither property gets no call. Returns the HubSpot response, or null when nothing was sent.
+  async clearQuotationReference({
+    tenantModels,
+    hubspotCredentials,
+    token,
+    payload,
+    dealMappings,
+  }) {
+    const dealObjectId = toNonEmptyString(payload?.deal?.hs_object_id);
+    const properties = [
+      resolveHubspotPropertyNameBySapField(dealMappings, 'DocEntry'),
+      resolveHubspotPropertyNameBySapField(dealMappings, 'DocNum'),
+    ].filter(Boolean);
+
+    if (!dealObjectId || properties.length === 0) {
+      return null;
+    }
+
+    const resolvedToken = token || await this.getAccessToken({ tenantModels, hubspotCredentials });
+
+    return hubspotClient.updateDeal(resolvedToken, dealObjectId, {
+      properties: Object.fromEntries(properties.map((property) => [property, ''])),
+    });
+  }
+
   // Escribe el InternalCode de SAP en cada contacto de HubSpot que sí quedó
   // como ContactEmployee. Secuencial para no disparar el rate limit de
   // HubSpot con una empresa que tenga muchos contactos asociados.

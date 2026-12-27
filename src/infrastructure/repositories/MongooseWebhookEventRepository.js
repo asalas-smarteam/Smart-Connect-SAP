@@ -1,7 +1,7 @@
 import { resolveErrorMessageText } from '#application/services/error-message.service.js';
 import {
+  DEDUP_FREE_STATUSES,
   DEDUPLICATED_EVENT_TYPES,
-  RESENDABLE_STATUS,
 } from '#infrastructure/webhook/webhookEvent.service.js';
 
 // Defense in depth: ProcessWebhookDealEventBatch already normalizes lastError
@@ -31,7 +31,7 @@ function resolveDedupActive(eventType, status) {
     return undefined;
   }
 
-  return status !== RESENDABLE_STATUS;
+  return !DEDUP_FREE_STATUSES.includes(status);
 }
 
 export class MongooseWebhookEventRepository {

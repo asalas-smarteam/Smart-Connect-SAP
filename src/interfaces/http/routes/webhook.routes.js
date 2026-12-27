@@ -3,6 +3,7 @@ import {
   buildCreateDealController,
   buildCreateQuotationController,
   buildUpdateQuotationController,
+  buildDeleteQuotationController,
   buildConvertQuotationToOrderController,
   buildInventoryTransferRequestController,
   buildPurchaseQuotationController,
@@ -25,6 +26,12 @@ export default async function routes(app) {
     '/webhooks/hubspot/updateQuotation',
     { preHandler: tenantResolver },
     buildUpdateQuotationController()
+  );
+
+  app.post(
+    '/webhooks/hubspot/deleteQuotation',
+    { preHandler: tenantResolver },
+    buildDeleteQuotationController()
   );
 
   app.post(
