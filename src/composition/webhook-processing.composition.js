@@ -1,5 +1,6 @@
 import ProcessHubspotConvertQuotationToOrder from '#application/use-cases/ProcessHubspotConvertQuotationToOrder.js';
 import ProcessHubspotCreateQuotation from '#application/use-cases/ProcessHubspotCreateQuotation.js';
+import ProcessHubspotDeleteQuotation from '#application/use-cases/ProcessHubspotDeleteQuotation.js';
 import ProcessHubspotInventoryTransferRequest from '#application/use-cases/ProcessHubspotInventoryTransferRequest.js';
 import ProcessHubspotPurchaseQuotation from '#application/use-cases/ProcessHubspotPurchaseQuotation.js';
 import ProcessHubspotUpdateQuotation from '#application/use-cases/ProcessHubspotUpdateQuotation.js';
@@ -11,6 +12,7 @@ import { BusinessPartnerPayloadStrategyPort } from '#application/ports/sap/busin
 import BusinessPartnerPayloadStrategyFactory from '#domain/business-partners/business-partner-payload.factory.js';
 import LegacyWhitelistBusinessPartnerPayloadStrategy from '#domain/business-partners/strategies/legacy-whitelist-bp-payload.strategy.js';
 import FullMappedBusinessPartnerPayloadStrategy from '#domain/business-partners/strategies/full-mapped-bp-payload.strategy.js';
+import MongooseDealQuotationEventRepository from '#infrastructure/database/repositories/MongooseDealQuotationEventRepository.js';
 import MongooseSapDocumentLinkRepository from '#infrastructure/database/repositories/MongooseSapDocumentLinkRepository.js';
 import MongooseWebhookEventProgressRepository from '#infrastructure/database/repositories/MongooseWebhookEventProgressRepository.js';
 import MongooseWebhookReferenceRepository from '#infrastructure/database/repositories/MongooseWebhookReferenceRepository.js';
@@ -109,6 +111,22 @@ export function buildProcessHubspotUpdateQuotationUseCase() {
   });
 }
 
+export function buildProcessHubspotDeleteQuotationUseCase() {
+  return new ProcessHubspotDeleteQuotation({
+    runtimeRepository: new TenantWebhookRuntimeRepository(),
+    sapDocumentLinkRepository: new MongooseSapDocumentLinkRepository(),
+    dealQuotationEventRepository: new MongooseDealQuotationEventRepository(),
+    hubspotWebhookAdapter: new HubspotWebhookAdapter(),
+    salesDocumentStrategyFactory: createSalesDocumentStrategy,
+    salesDocumentConfigRepository: new S4SalesDocumentConfigRepository(),
+    buildWebhookSyncErrorEntry,
+    buildErrorResponseSnapshot,
+    buildWebhookSapAudit,
+    createSapCallRecorder,
+    logger,
+  });
+}
+
 export function buildProcessHubspotConvertQuotationToOrderUseCase() {
   return new ProcessHubspotConvertQuotationToOrder({
     runtimeRepository: new TenantWebhookRuntimeRepository(),
@@ -168,6 +186,7 @@ export function buildWebhookEventDispatcher({
   processHubspotWebhookEvent = buildProcessHubspotWebhookEventUseCase(),
   processHubspotCreateQuotation = buildProcessHubspotCreateQuotationUseCase(),
   processHubspotUpdateQuotation = buildProcessHubspotUpdateQuotationUseCase(),
+  processHubspotDeleteQuotation = buildProcessHubspotDeleteQuotationUseCase(),
   processHubspotConvertQuotationToOrder = buildProcessHubspotConvertQuotationToOrderUseCase(),
   processHubspotInventoryTransferRequest = buildProcessHubspotInventoryTransferRequestUseCase(),
   processHubspotPurchaseQuotation = buildProcessHubspotPurchaseQuotationUseCase(),
@@ -176,6 +195,7 @@ export function buildWebhookEventDispatcher({
     createDeal: processHubspotWebhookEvent,
     createQuotation: processHubspotCreateQuotation,
     updateQuotation: processHubspotUpdateQuotation,
+    deleteQuotation: processHubspotDeleteQuotation,
     convertQuotationToOrder: processHubspotConvertQuotationToOrder,
     inventoryTransferRequest: processHubspotInventoryTransferRequest,
     purchaseQuotation: processHubspotPurchaseQuotation,

@@ -63,6 +63,16 @@ function readCsrfCookie(response) {
     .join('; ');
 }
 
+// The entity's ETag comes in the `ETag` response header and, in OData v2 JSON, in
+// `d.__metadata.etag` (the normalizer strips the latter, so it is read from the raw body here).
+function readEtag(response) {
+  const fromHeader = response?.headers?.etag;
+  const fromBody = response?.data?.d?.__metadata?.etag;
+  const etag = [fromHeader, fromBody].find((value) => typeof value === 'string' && value.trim());
+
+  return etag ? etag.trim() : null;
+}
+
 function isCsrfRejection(error) {
   return (
     error?.response?.status === 403
@@ -172,14 +182,19 @@ export class S4GatewayTransport {
     return this.csrfState;
   }
 
-  async request({ method = 'get', path, query, headers, body } = {}) {
+  // `returnEtag` (reads only, off by default) makes a GET answer `{ data, etag }` instead of the bare
+  // normalized body. The weak ETag is what an entity with a concurrency-controlled property needs in
+  // `If-Match` on DELETE. Every other call keeps its current return shape.
+  async request({ method = 'get', path, query, headers, body, returnEtag = false } = {}) {
     const normalizedMethod = String(method || 'get').toLowerCase();
     const isWrite = UNSAFE_METHODS.has(normalizedMethod);
     const url = this.buildUrl(path, query, { forWrite: isWrite });
 
     if (!isWrite) {
       const response = await this.rawRequest({ method: normalizedMethod, url, headers, body });
-      return normalizeODataV2Response(response.data);
+      const data = normalizeODataV2Response(response.data);
+
+      return returnEtag ? { data, etag: readEtag(response) } : data;
     }
 
     const performWrite = async (csrfState) => this.rawRequest({

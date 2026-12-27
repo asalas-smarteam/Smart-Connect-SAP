@@ -286,6 +286,23 @@ Editing a quotation: with `priceUnit` on, the price PATCH also sends `ConditionQ
     "quantityUnit": { "enabled": true }
 }}
 
+Opción `deleteQuotation` (eliminar la cotización de un negocio): opcional y **apagada por defecto**; solo `"enabled": true` la enciende. Habilita el evento `deleteQuotation` (ruta `POST /webhooks/hubspot/deleteQuotation`, mismo payload de negocio que `updateQuotation`). Con la opción apagada o ausente la ruta responde 404 y no se guarda ni se encola nada; Business One no la tiene.
+- Elimina **solo** la cotización enlazada al negocio en `SapDocumentLinks` (tipo `quotation`); nunca un número que mande HubSpot. Si SAP la eliminó, o ya no existía, se libera el enlace, el evento `createQuotation` completado del negocio pasa a `released` (queda como historial, con el número y la fecha en `payload.quotationDeleted`, y deja de ocupar el cupo de deduplicación, así que el negocio puede crear otra cotización) y se vacían en el negocio las propiedades que reciben `DocEntry` y `DocNum` (las del mapeo del negocio, las mismas que escribe la creación).
+- "Ya no existía" es **solo** un 404 de OData sobre la propia cotización; cualquier otro 404 (por ejemplo una ruta de servicio equivocada) es un fallo y no toca el enlace.
+- Si SAP rechaza el borrado, o no responde, no se toca el enlace ni las propiedades. Solo se reintentan las caídas (timeout, error de conexión, 5xx) con la maquinaria de reintentos de siempre; un rechazo (4xx) es permanente. Un 412 (la cotización cambió entre la lectura y el borrado) se reintenta leyendo de nuevo; nunca se fuerza con `If-Match: *`.
+- No se solapa con una creación o actualización del mismo negocio que siga en curso (más antigua y en `waiting`, `inprocess` o `sap_order_created`): el borrado espera como un reintento.
+- Notas en el negocio (una por resultado final; los reintentos intermedios no escriben nada), con las mismas reglas de `requireMessageHS` que el resto de notas (si está apagado no se escribe ninguna) y sin devolver la etapa del negocio ni publicar el estado de integración: éxito ("La cotización N se eliminó en SAP. Para crear otra, vuelve a enviar el negocio."), negocio sin cotización ("Este negocio no tiene una cotización creada en SAP, no hay nada que eliminar."), rechazo ("SAP no permitió eliminar la cotización N. La cotización sigue activa en SAP." más "Mensaje de SAP: ..."), SAP sin respuesta tras agotar los reintentos ("SAP no respondió. La cotización sigue activa en SAP. Intenta eliminarla más tarde.").
+- **No verificado contra SAP:** el `$metadata` de `A_SalesQuotation` permite el DELETE y la propiedad `LastChangeDateTime` exige `If-Match` con el ETag débil (se lee con un GET justo antes), pero **no se ejecutó ningún DELETE real**. Por eso los textos de error de SAP al borrar (por ejemplo cuando la cotización ya tiene un pedido u otro documento posterior) no se conocen y no se interpretan: el rechazo se muestra con el mensaje de SAP tal cual. Tampoco está comprobado el código de error OData exacto de una cotización inexistente (se exige un 404 con cuerpo de error OData).
+
+Example (invented values):
+
+{ "key": "s4SalesDocument", "value": {
+    "quotationType": "ZQ01",
+    "salesOrganization": "1000",
+    "distributionChannel": "10",
+    "deleteQuotation": { "enabled": true }
+}}
+
 Detalle: s4BusinessPartnerCreation
 Controla cómo se arma el payload de creación del cliente (BusinessPartner, Customer) en SAP S/4HANA cuando el cliente no existe en el sistema. Los códigos de grupo, rol, sociedad, grupo de cuentas y lista de precios los define el equipo funcional de SAP del cliente, no la integración. Solo aplica a SAP S/4HANA.
 

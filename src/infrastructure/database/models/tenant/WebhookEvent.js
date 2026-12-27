@@ -22,6 +22,10 @@ export const webhookEventSchema = new Schema(
         'sap_created_hubspot_error',
         'completed',
         'errored',
+        // The SAP document of this event was deleted by the deleteQuotation flow. Terminal, kept
+        // as the audit trail of the original creation, and outside the dedup slot so the deal can
+        // create a new quotation.
+        'released',
         // Terminal and inert: this collection also stores sync data-quality
         // reports, which are records rather than work. `claimWaiting` selects on
         // `{ status: 'waiting' }` with no eventType filter, so a report queued as

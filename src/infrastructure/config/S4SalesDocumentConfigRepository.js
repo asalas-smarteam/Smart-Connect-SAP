@@ -270,6 +270,11 @@ function normalizeHeaderDates(raw) {
     : undefined;
 }
 
+// Opt-in `deleteQuotation` webhook event: only a literal `enabled: true` turns it on.
+function normalizeDeleteQuotation(raw) {
+  return raw?.enabled === true ? { enabled: true } : undefined;
+}
+
 function omitUndefined(value) {
   return Object.fromEntries(Object.entries(value).filter(([, entry]) => entry !== undefined));
 }
@@ -342,6 +347,7 @@ export class S4SalesDocumentConfigRepository {
           headerDates: normalizeHeaderDates(raw.headerDates),
           priceUnit: normalizeUnitOption(raw.priceUnit),
           quantityUnit: normalizeUnitOption(raw.quantityUnit),
+          deleteQuotation: normalizeDeleteQuotation(raw.deleteQuotation),
         }),
       };
     } catch (error) {

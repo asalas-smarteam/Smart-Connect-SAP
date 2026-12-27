@@ -43,6 +43,16 @@ export class MongooseSapDocumentLinkRepository {
     return typeof created?.toObject === 'function' ? created.toObject() : created;
   }
 
+  // Frees the deal's link after its SAP document was deleted, so the create flow no longer skips
+  // the deal as "quotation already exists". Deletes by _id only, never by a filter.
+  async deleteById({ SapDocumentLink, id }) {
+    if (!SapDocumentLink || !id) {
+      return null;
+    }
+
+    return SapDocumentLink.deleteOne({ _id: id });
+  }
+
   async updateLines({ SapDocumentLink, id, lines }) {
     if (!SapDocumentLink || !id) {
       return null;

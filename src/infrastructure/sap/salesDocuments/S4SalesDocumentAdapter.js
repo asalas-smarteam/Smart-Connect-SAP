@@ -70,6 +70,21 @@ function assertQuotationId(quotationId) {
   return id;
 }
 
+// "The quotation no longer exists" is decided narrowly: HTTP 404 AND an OData error body (a JSON
+// `error.code`) on a call this adapter made against the quotation entity itself. A 404 without that
+// body (a wrong service path is answered by the ICF layer as plain HTML or XML) is NOT "gone": it is
+// a configuration failure and must not free the link of a quotation that may still exist.
+// The exact OData error code SAP uses for a missing quotation is not verified, so it is not matched.
+export function isQuotationEntityNotFound(error) {
+  if (Number(error?.response?.status) !== 404) {
+    return false;
+  }
+
+  const code = error?.response?.data?.error?.code;
+
+  return typeof code === 'string' && code.trim() !== '';
+}
+
 function padItemNumber(lineNum) {
   const numeric = parseFiniteNumberOrNull(lineNum);
   if (numeric === null) {
@@ -213,6 +228,53 @@ export class S4SalesDocumentAdapter {
       path: `${SALES_QUOTATION_PATH}(${quoteODataString(id)})/to_Item`,
       body: { SalesQuotation: id, ...item },
     });
+  }
+
+  // Deletes the whole quotation. A_SalesQuotation is deletable per $metadata, but the header has a
+  // concurrency-controlled property (LastChangeDateTime), so the DELETE needs `If-Match` with the
+  // entity's current weak ETag: it is read first and sent back as is, never replaced by `*` (a
+  // 412 means someone changed the quotation in between and surfaces as the transport error).
+  //
+  // Resolves `{ deleted: true }` when SAP deleted it and `{ deleted: false, alreadyGone: true }`
+  // when the quotation entity does not exist (see isQuotationEntityNotFound). Any other failure
+  // rejects with the transport error untouched. NOT verified against SAP: no real DELETE was run.
+  async deleteQuotation({ quotationId }) {
+    const id = assertQuotationId(quotationId);
+    const entityPath = `${SALES_QUOTATION_PATH}(${quoteODataString(id)})`;
+
+    let etag;
+    try {
+      ({ etag } = await this.transport.request({
+        method: 'get',
+        path: entityPath,
+        returnEtag: true,
+      }));
+    } catch (error) {
+      if (isQuotationEntityNotFound(error)) {
+        return { deleted: false, alreadyGone: true };
+      }
+      throw error;
+    }
+
+    if (!etag) {
+      // Without the ETag SAP would answer 428/412 anyway; failing here keeps the message ours.
+      throw new Error(`SAP returned no ETag for quotation ${id}; it cannot be deleted safely`);
+    }
+
+    try {
+      await this.transport.request({
+        method: 'delete',
+        path: entityPath,
+        headers: { 'If-Match': etag },
+      });
+    } catch (error) {
+      if (isQuotationEntityNotFound(error)) {
+        return { deleted: false, alreadyGone: true };
+      }
+      throw error;
+    }
+
+    return { deleted: true, alreadyGone: false };
   }
 
   async deleteQuotationItem({ quotationId, lineNum }) {

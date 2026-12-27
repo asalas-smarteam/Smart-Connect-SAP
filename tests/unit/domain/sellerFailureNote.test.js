@@ -61,7 +61,7 @@ describe('buildSellerFailureNote', () => {
 
     expect(result.id).toBe('materialNotEnabled');
     expect(result.body).toContain('El producto 30000593 no está habilitado en SAP para la sociedad MQDO y el canal 01.');
-    expect(result.body).toContain('El cliente ya existía en SAP (cliente 114200). La cotización no se creó.');
+    expect(result.body).toContain('El cliente está en SAP (cliente 114200). La cotización no se creó.');
   });
 
   it('calls it a zero price only when a sent line had price 0', () => {

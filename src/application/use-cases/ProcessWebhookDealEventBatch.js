@@ -15,6 +15,9 @@ function emptySummary() {
 
 const POST_SAP_FAILURE_STATUS = 'sap_created_hubspot_error';
 
+// Event types that never publish the deal's integration status (see safelyPublishIntegrationStatus).
+const STATUS_FREE_EVENT_TYPES = new Set(['deleteQuotation']);
+
 async function noopNotifyWebhookFailure() {}
 
 async function noopPublishIntegrationStatus() {}
@@ -141,10 +144,33 @@ export class ProcessWebhookDealEventBatch {
           tenantModels,
           portalId,
         });
+
+        await this.notifyOutcomeNote({ event, result, tenantModels, portalId });
       }
     }
 
     return summary;
+  }
+
+  // The deal note of a flow whose SUCCESS is something to tell (deleteQuotation: the quotation was
+  // deleted, or there was nothing to delete). Runs once per event, only after markCompleted, so a
+  // retried attempt never writes it twice; it goes through the same notifier and the same
+  // `requireMessageHS` gate as every other deal note, and never moves the deal back a stage.
+  async notifyOutcomeNote({ event, result, tenantModels, portalId }) {
+    const dealNote = typeof result?.dealNote === 'string' ? result.dealNote : null;
+
+    if (!dealNote) {
+      return;
+    }
+
+    await this.notifyWebhookFailure({
+      event,
+      lastError: dealNote,
+      noteBody: dealNote,
+      tenantModels,
+      portalId,
+      revertStage: false,
+    });
   }
 
   // Éxito PARCIAL: el documento se creó en SAP pero SAP rechazó uno o más
@@ -229,6 +255,12 @@ export class ProcessWebhookDealEventBatch {
   // Acá corre siempre DESPUÉS del bookkeeping, así que lo único correcto ante un fallo es
   // dejarlo en el log y seguir con el resto del batch.
   async safelyPublishIntegrationStatus({ event, status, tenantModels, portalId }) {
+    // The integration status describes the creation of the document. A deleteQuotation event says
+    // nothing about it, and publishing `errorRetry` would even re-enable a resend of the creation.
+    if (STATUS_FREE_EVENT_TYPES.has(event?.eventType)) {
+      return;
+    }
+
     try {
       await this.publishIntegrationStatus({ event, status, tenantModels, portalId });
     } catch (error) {
@@ -350,7 +382,17 @@ export class ProcessWebhookDealEventBatch {
     } else {
       summary.errored += 1;
       this.appendErrorDetails(summary, event, error);
-      await this.notifyWebhookFailure({ event, lastError, error, tenantModels, portalId });
+      await this.notifyWebhookFailure({
+        event,
+        lastError,
+        error,
+        tenantModels,
+        portalId,
+        // A flow that words its own final note (deleteQuotation) says so on the error. The keys are
+        // only added then, so every other event type calls the notifier exactly as before.
+        ...(typeof error?.failureNote === 'string' ? { noteBody: error.failureNote } : {}),
+        ...(error?.revertStage === false ? { revertStage: false } : {}),
+      });
       // `errored` es el único estado reenviable: no hay documento en SAP, así que el asesor
       // corrige la data y vuelve a mandar. Este es el valor que se lo habilita.
       await this.safelyPublishIntegrationStatus({

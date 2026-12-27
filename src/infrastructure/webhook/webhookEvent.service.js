@@ -6,6 +6,14 @@ const CREATE_DEAL_EVENT_TYPE = 'createDeal';
 // `sap_created_hubspot_error`, que bloquea -- reprocesarlo crearía un segundo documento.
 export const RESENDABLE_STATUS = 'errored';
 
+// Estado de un evento cuyo documento de SAP fue ELIMINADO por el flujo deleteQuotation. Libera el
+// cupo de dedup igual que `errored`, pero sin ser un error ni habilitar un reenvío manual del
+// mismo evento: el deal puede volver a crear la cotización con un evento NUEVO.
+export const RELEASED_STATUS = 'released';
+
+// Estados que NO ocupan el cupo de dedup de su (eventType, dealId).
+export const DEDUP_FREE_STATUSES = Object.freeze([RESENDABLE_STATUS, RELEASED_STATUS]);
+
 // Tipos con un solo evento ABIERTO por deal. Única fuente de verdad de la lista: el
 // repositorio y la migración la importan de acá.
 //
@@ -26,7 +34,7 @@ function normalizeDealId(payload) {
 }
 
 // Devuelve el evento que impide encolar uno nuevo para este (eventType, dealId), o null si no
-// hay ninguno. La condición se escribe por EXCLUSIÓN (`$ne: RESENDABLE_STATUS`) y no como
+// hay ninguno. La condición se escribe por EXCLUSIÓN (`$nin: DEDUP_FREE_STATUSES`) y no como
 // lista blanca de estados que bloquean: si mañana se agrega un estado al enum de WebhookEvent
 // y nadie se acuerda de este archivo, el default es bloquear, que es el lado seguro del error.
 export async function findBlockingEvent({ WebhookEvent, eventType, payload }) {
@@ -39,7 +47,7 @@ export async function findBlockingEvent({ WebhookEvent, eventType, payload }) {
   return WebhookEvent.findOne({
     eventType,
     'payload.deal.hs_object_id': dealId,
-    status: { $ne: RESENDABLE_STATUS },
+    status: { $nin: DEDUP_FREE_STATUSES },
   }).select({ _id: 1 }).lean();
 }
 
