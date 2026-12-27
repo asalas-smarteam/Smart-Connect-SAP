@@ -1,6 +1,13 @@
 import { resolveS4PriceForMaterial } from '#domain/prices/s4-price-resolution.service.js';
 import { resolveManualPrice } from '#domain/prices/manual-line-item-price.service.js';
 import { buildLineItemPriceNoteBody } from '#domain/prices/lineItemPriceNote.service.js';
+import { buildSellerPriceNote } from '#domain/prices/sellerPriceNote.service.js';
+import {
+  MISSING_ID_REASON,
+  NO_PRICE_REASON,
+  buildCurrencyMismatchReason,
+  classifyPriceFailure,
+} from '#domain/prices/price-note-reasons.service.js';
 import {
   createSelectedWarehouseBatchLookup,
   listSelectedWarehouseBatchPropertyNames,
@@ -22,9 +29,6 @@ import {
 } from '#domain/warehouses/selected-warehouse-stock.service.js';
 import { parseSelectedWarehouseValue } from '#domain/warehouses/selected-warehouse-value.service.js';
 import { normalizeNumber, toNonEmptyString } from '#shared/utils/string.utils.js';
-
-const NO_PRICE_REASON = 'no ZPR0 condition record for the customer price list,'
-  + ' the default price list or the product default';
 
 // Valor que se escribe en `priceListProperty` cuando el precio NO salió de una lista de precios
 // sino del default del producto (tablas 501/504, sin PriceListType). La propiedad se escribe
@@ -110,11 +114,23 @@ function chooseSalesAreaRow(rows, { customer, salesOrganization, distributionCha
     return rows[0];
   }
 
-  throw new Error(
-    `Customer ${customer} has ${rows.length} rows in sales area`
-    + ` ${salesOrganization}/${distributionChannel} (${describeSalesAreaRows(rows)});`
-    + ' the division is needed to choose one'
+  throw Object.assign(
+    new Error(
+      `Customer ${customer} has ${rows.length} rows in sales area`
+      + ` ${salesOrganization}/${distributionChannel} (${describeSalesAreaRows(rows)});`
+      + ' the division is needed to choose one'
+    ),
+    { noteReason: 'multipleSalesAreaRows' }
   );
+}
+
+// Target ('sap' | 'hubspot') of the recorded call that threw `error`, or null when the error did
+// not come from a recorded call. Same matching rule as the total-outage check.
+function findFailedCallTarget(callRecorder, error) {
+  const failed = (callRecorder.calls ?? []).find((call) => call?.ok === false
+    && (call.error === error || call.error?.message === error?.message));
+
+  return failed?.target ?? null;
 }
 
 export class SyncS4LineItemPricesByPriceList {
@@ -676,6 +692,74 @@ export class SyncS4LineItemPricesByPriceList {
     }
   }
 
+  // Hands the price note to the notifier. With `s4PriceList.sellerNotes` off (default) this is
+  // exactly what it always was: the original builder, written every time. With it on, the seller
+  // version of the note is built, it is not written again when the previous price note of the deal
+  // says the same, and the outcome comes back as `record` for the event audit
+  // (`rounds[0].priceNote`). An empty record (nothing to tell) is kept on purpose: it is what makes a
+  // problem that was solved and came back be written again. NUNCA lanza in the seller path: a
+  // history that cannot be read means the note is written (a repeated note beats a lost one).
+  // -> { noteWritten, record }
+  async deliverPriceNote({
+    sellerNotes, noteInput, failureCategory = null, tenantModels, tenantKey, token, dealId,
+  }) {
+    if (!sellerNotes) {
+      const noteWritten = await this.notifyLineItemPriceOutcome({
+        tenantModels, tenantKey, token, dealId, body: buildLineItemPriceNoteBody(noteInput),
+      });
+
+      return { noteWritten, record: null };
+    }
+
+    try {
+      const note = buildSellerPriceNote({ ...noteInput, failureCategory });
+
+      if (!note) {
+        return { noteWritten: false, record: { kind: null, signature: '', noteWritten: false } };
+      }
+
+      const record = {
+        kind: note.kind,
+        signature: note.signature,
+        noteWritten: false,
+        ...(failureCategory && noteInput.fatalErrorMessage ? { category: failureCategory } : {}),
+      };
+      let previous = null;
+
+      try {
+        previous = await this.stockNoticeHistory?.readLastPriceNote?.({ tenantModels, dealId }) ?? null;
+      } catch (historyError) {
+        this.logger.warn?.({
+          msg: 'S4 line item prices: could not read the previous price note; writing it again',
+          tenantKey,
+          dealId,
+          error: historyError.message,
+        });
+      }
+
+      if (previous?.noteWritten === true && previous.signature === note.signature) {
+        Object.assign(record, { noteWritten: true, skipped: 'unchanged' });
+
+        return { noteWritten: true, record };
+      }
+
+      record.noteWritten = await this.notifyLineItemPriceOutcome({
+        tenantModels, tenantKey, token, dealId, body: note.body,
+      }) === true;
+
+      return { noteWritten: record.noteWritten, record };
+    } catch (error) {
+      this.logger.warn?.({
+        msg: 'S4 line item prices: the price note could not be written',
+        tenantKey,
+        dealId,
+        error: error.message,
+      });
+
+      return { noteWritten: false, record: null };
+    }
+  }
+
   // Auto stock on the lines the price sync skipped: ONLY the stock properties are written. The
   // keep flags make the HubSpot client leave price, quantity and discount alone, so nothing but
   // `warehouseStockProperties` reaches the line, and the price note and the deal amount are not
@@ -928,8 +1012,11 @@ export class SyncS4LineItemPricesByPriceList {
     });
 
     if (failures.length > 0) {
-      throw new Error(
-        `Could not read the current price of ${failures.length} line items: ${failures[0]?.reason}`
+      throw Object.assign(
+        new Error(
+          `Could not read the current price of ${failures.length} line items: ${failures[0]?.reason}`
+        ),
+        { noteReason: 'manualPriceRead' }
       );
     }
 
@@ -959,6 +1046,8 @@ export class SyncS4LineItemPricesByPriceList {
     // mapa de listas por defecto.
     const distributionChannel = toNonEmptyString(payload?.distributionChannel);
     let skipFinalRedelivery = false;
+    // `s4PriceList.sellerNotes`: stays false (today's notes) when the config cannot be read.
+    let sellerNotes = false;
     const dealCurrency = toNonEmptyString(payload?.dealCurrency)?.toUpperCase() ?? null;
     const lineItems = Array.isArray(payload?.lineItems) ? payload.lineItems : [];
     // El grabador se crea por invocación y viaja por parámetro, nunca en `this`: el caso de
@@ -1010,6 +1099,7 @@ export class SyncS4LineItemPricesByPriceList {
       const config = await this.credentialRepository.resolveS4PriceListConfig({ tenantModels });
       preserveQuantity = config.preserveQuantity === true;
       skipFinalRedelivery = config.skipFinalRedelivery === true;
+      sellerNotes = config.sellerNotes === true;
 
       // La tarifa de SAP NO se convierte de moneda, y toda esa decisión se apoya en que la
       // moneda quede registrada en alguna parte. `Currency` del line item enriquecido no lo lee
@@ -1133,7 +1223,7 @@ export class SyncS4LineItemPricesByPriceList {
           skippedLineItems.push({
             id: id ?? null,
             itemCode: itemCode ?? null,
-            reason: 'line item has no id or hs_sku',
+            reason: MISSING_ID_REASON,
             priceListType: effectivePriceListType,
             defaultPriceListType: areaDefaultPriceListType,
             salesArea,
@@ -1176,8 +1266,7 @@ export class SyncS4LineItemPricesByPriceList {
         // — en DPDO/01 hay 200 condiciones en USD y 136 en DOP sobre materiales distintos, así
         // que el caso es real. Se saltea la línea y la nota lo dice.
         if (resolved?.currencyMismatch) {
-          const reason = `condition currency ${resolved.currency} does not match the deal`
-            + ` currency ${dealCurrency}`;
+          const reason = buildCurrencyMismatchReason(resolved.currency, dealCurrency);
 
           this.logger.warn?.({
             msg: 'Line item skipped: SAP condition currency does not match the deal currency',
@@ -1329,7 +1418,7 @@ export class SyncS4LineItemPricesByPriceList {
         // SAP answered: there is no price. Asking again in a few minutes gives the same answer.
         throw Object.assign(
           new Error('No line item prices could be resolved from S4 condition records'),
-          { finalOutcome: true }
+          { finalOutcome: true, noteReason: 'noPricesResolved' }
         );
       }
 
@@ -1383,17 +1472,22 @@ export class SyncS4LineItemPricesByPriceList {
 
       // Después de las escrituras: la nota cuenta lo que YA pasó. Si algo de esto falla, el
       // error se propaga y la nota la escribe el camino de error con el motivo real.
-      await this.notifyLineItemPriceOutcome({
+      const delivery = await this.deliverPriceNote({
+        sellerNotes,
+        noteInput: {
+          ...noteContext,
+          updatedCount: enrichedLineItems.length,
+          skippedLineItems,
+        },
         tenantModels,
         tenantKey,
         token,
         dealId,
-        body: buildLineItemPriceNoteBody({
-          ...noteContext,
-          updatedCount: enrichedLineItems.length,
-          skippedLineItems,
-        }),
       });
+
+      if (delivery.record) {
+        auditTrail.rounds[0].priceNote = delivery.record;
+      }
 
       auditTrail.amount = {
         totalAmount,
@@ -1556,33 +1650,54 @@ export class SyncS4LineItemPricesByPriceList {
 
       error.lineItemPriceAudit = buildErrorAudit();
 
+      // Only with `sellerNotes` on: why the run failed, in the terms the seller note uses. The full
+      // technical error stays in `fatalError` and in the recorded calls of the audit.
+      const failureCategory = sellerNotes
+        ? classifyPriceFailure({
+          error,
+          failedCallTarget: findFailedCallTarget(callRecorder, error),
+        })
+        : null;
+      let priceNoteRecord = null;
+
       if (!outage?.skip) {
-        const noteWritten = await this.notifyLineItemPriceOutcome({
-          tenantModels,
-          tenantKey,
-          token: hubspotToken,
-          dealId,
-          body: buildLineItemPriceNoteBody({
+        const delivery = await this.deliverPriceNote({
+          sellerNotes,
+          noteInput: {
             ...noteContext,
             skippedLineItems: auditTrail.rounds[0]?.skippedLineItems ?? [],
             fatalErrorMessage: error.message,
             ...(outage ? { stockUnavailableLine: outage.line } : {}),
-          }),
+          },
+          failureCategory,
+          tenantModels,
+          tenantKey,
+          token: hubspotToken,
+          dealId,
         });
 
+        priceNoteRecord = delivery.record;
+
         if (outage) {
-          outage.notice.noteWritten = noteWritten === true;
+          outage.notice.noteWritten = delivery.noteWritten === true;
         }
       }
 
-      if (outage) {
-        // The record the next retry reads to know this note already went out.
+      if (outage || priceNoteRecord) {
+        // The records the next retry reads to know these notes already went out.
         const round = auditTrail.rounds[0] ?? (auditTrail.rounds[0] = {});
 
-        round.selectedWarehouseStock = {
-          ...(round.selectedWarehouseStock ?? {}),
-          stockNotice: outage.notice,
-        };
+        if (outage) {
+          round.selectedWarehouseStock = {
+            ...(round.selectedWarehouseStock ?? {}),
+            stockNotice: outage.notice,
+          };
+        }
+
+        if (priceNoteRecord) {
+          round.priceNote = priceNoteRecord;
+        }
+
         error.lineItemPriceAudit = buildErrorAudit();
       }
 

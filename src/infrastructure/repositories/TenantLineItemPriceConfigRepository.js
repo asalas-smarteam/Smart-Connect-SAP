@@ -152,17 +152,23 @@ export class TenantLineItemPriceConfigRepository {
     const value = rawConfiguration?.value ?? null;
 
     if (!value || typeof value !== 'object' || Array.isArray(value)) {
-      throw new Error(
-        'Configuration s4PriceList is required for the S4 line item price webhook,'
-        + ' e.g. { "conditionType": "ZPR0", "defaultPriceListType": "ZC",'
-        + ' "defaultPriceListBySalesArea": { "DPDO/01": "ZC", "MQGT/01": "ZA" } }'
+      throw Object.assign(
+        new Error(
+          'Configuration s4PriceList is required for the S4 line item price webhook,'
+          + ' e.g. { "conditionType": "ZPR0", "defaultPriceListType": "ZC",'
+          + ' "defaultPriceListBySalesArea": { "DPDO/01": "ZC", "MQGT/01": "ZA" } }'
+        ),
+        { noteReason: 'configMissing' }
       );
     }
 
     const defaultPriceListType = toNonEmptyString(value.defaultPriceListType)?.toUpperCase() ?? null;
 
     if (!defaultPriceListType) {
-      throw new Error('s4PriceList.defaultPriceListType is required');
+      throw Object.assign(
+        new Error('s4PriceList.defaultPriceListType is required'),
+        { noteReason: 'configMissing' }
+      );
     }
 
     // `salesArea` YA NO se lee: el área de ventas la declara el negocio de HubSpot
@@ -174,6 +180,9 @@ export class TenantLineItemPriceConfigRepository {
     return {
       // Opt-in: without it the config keeps its current shape and HubSpot redelivers every failure.
       ...(value.skipFinalRedelivery === true ? { skipFinalRedelivery: true } : {}),
+      // Opt-in: only an explicit `sellerNotes.enabled: true` switches the price notes to the seller
+      // version (plain-Spanish reasons, no technical detail, grouped lines, not repeated).
+      ...(value.sellerNotes?.enabled === true ? { sellerNotes: true } : {}),
       conditionType: toNonEmptyString(value.conditionType)?.toUpperCase() ?? 'ZPR0',
       defaultPriceListType,
       defaultPriceListBySalesArea: normalizeDefaultPriceListBySalesArea(
