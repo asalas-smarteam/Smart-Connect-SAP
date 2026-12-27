@@ -6,6 +6,14 @@ import {
   readS4TaxIdentification,
   resolveS4AccountingClerk,
 } from '#domain/business-partners/s4-business-partner-rules.service.js';
+import {
+  assertNewCustomerCreditTerms,
+  buildExistingCustomerCreditMessage,
+  DEFAULT_CREDIT_ROLE,
+  findSalesAreaPaymentTerms,
+  isCreditTermsCheckApplicable,
+  isCreditTermsViolation,
+} from '#domain/business-partners/s4-credit-terms.service.js';
 import { S4BusinessPartnerDuplicateFinder } from './S4BusinessPartnerDuplicateFinder.js';
 import { S4BusinessPartnerExtender } from './S4BusinessPartnerExtender.js';
 import { S4CustomerCompleter } from './S4CustomerCompleter.js';
@@ -14,6 +22,7 @@ import { escapeODataString, toNonEmptyString } from '#shared/utils/string.utils.
 
 const BUSINESS_PARTNER_PATH = '/API_BUSINESS_PARTNER/A_BusinessPartner';
 const BUSINESS_PARTNER_KEY_FIELD = 'BusinessPartner';
+const BUSINESS_PARTNER_ROLE_PATH = '/API_BUSINESS_PARTNER/A_BusinessPartnerRole';
 
 // S/4 no tiene ContactEmployees: un contacto es otro BusinessPartner con relación BUR001.
 // Esta entrega no los crea (D6 del spec), así que el resultado es siempre este objeto vacío,
@@ -226,6 +235,10 @@ export class S4DocumentBusinessPartnerResolver {
   // errors propagate: a half-extended partner must stop the document, not be hidden.
   async buildFoundResult({ found, matchedBy, salesArea, creationConfig, category }) {
     const cardCode = toNonEmptyString(found.BusinessPartner);
+    const creditTermsCheck = creationConfig?.creditTermsCheck?.existingCustomers?.enabled === true
+      ? creationConfig.creditTermsCheck
+      : null;
+    const creditAudit = creditTermsCheck ? { status: 'skipped', reason: 'customer data not available' } : null;
     let extension;
     let clerk;
 
@@ -235,6 +248,14 @@ export class S4DocumentBusinessPartnerResolver {
         salesArea,
         creationConfig,
         category,
+        // Reuses the customer the extender reads anyway: option 2 adds at most one SAP call.
+        ...(creditTermsCheck ? {
+          beforeWrites: async ({ customer, salesAreaPlan }) => {
+            Object.assign(creditAudit, await this.checkExistingCustomerCredit({
+              cardCode, customer, salesAreaPlan, salesArea, creditTermsCheck,
+            }));
+          },
+        } : {}),
       });
       const extendedCompany = extension?.extended?.company === true
         ? extension.requests.find((request) => request.CompanyCode)?.CompanyCode
@@ -250,6 +271,14 @@ export class S4DocumentBusinessPartnerResolver {
       throw annotateCustomer(error, 'existing', cardCode);
     }
 
+    if (creditAudit?.status === 'skipped') {
+      this.logger?.warn?.({
+        msg: 'S/4 credit terms check skipped for an existing customer: its sales area data was not read (needs extendExisting.enabled)',
+        businessPartner: cardCode,
+        reason: creditAudit.reason,
+      });
+    }
+
     return {
       cardCode,
       created: false,
@@ -260,9 +289,56 @@ export class S4DocumentBusinessPartnerResolver {
         matchedBy,
         businessPartner: found,
         ...(extension ? { extension } : {}),
+        ...(creditAudit ? { creditTermsCheck: creditAudit } : {}),
         ...(clerk ? { completion: [clerk] } : {}),
       },
     };
+  }
+
+  // Option 2 of the credit terms check. The payment terms come from the customer data the extender
+  // already read (no A_CustomerSalesArea GET). Only credit terms trigger the single extra call: the
+  // role lookup. A failed lookup is NEVER read as "no role": the error is rethrown unchanged and
+  // nothing is created (fail closed), so the usual machinery decides -- outages (timeout,
+  // connection, 5xx) are retried by the batch and end in the normal failure note once retries run
+  // out; any other error (403, 4xx) is permanent with the normal failure note. The "no credit"
+  // message is only ever shown for an answered lookup that returned no row.
+  async checkExistingCustomerCredit({ cardCode, customer, salesAreaPlan, salesArea, creditTermsCheck }) {
+    if (!isCreditTermsCheckApplicable({ creditTermsCheck, logger: this.logger, scope: 'existingCustomers' })) {
+      return { status: 'skipped', reason: 'cashTerms missing' };
+    }
+
+    // An existing row wins; a sales area the extender is about to create copies its terms from
+    // the customer's own data, which the plan already holds.
+    const rowTerms = findSalesAreaPaymentTerms(customer?.to_CustomerSalesArea, salesArea);
+    const terms = rowTerms ?? toNonEmptyString(salesAreaPlan?.fields?.CustomerPaymentTerms) ?? '';
+
+    if (rowTerms === null && !salesAreaPlan) {
+      return { status: 'skipped', reason: 'no sales area data' };
+    }
+
+    const creditRole = creditTermsCheck.creditRole ?? DEFAULT_CREDIT_ROLE;
+    const { cashTerms } = creditTermsCheck;
+
+    // Cash terms and empty terms: decided without the lookup (roles are not needed).
+    if (!isCreditTermsViolation({ terms, roles: [], cashTerms, creditRole })) {
+      return { status: 'checked', terms: terms || null, roleLookup: false };
+    }
+
+    const response = await this.transport.request({
+      method: 'get',
+      path: BUSINESS_PARTNER_ROLE_PATH,
+      query: {
+        $filter: `BusinessPartner eq '${escapeODataString(cardCode)}' and BusinessPartnerRole eq '${escapeODataString(creditRole)}'`,
+        $select: 'BusinessPartner,BusinessPartnerRole',
+      },
+    });
+    const roles = readCollection(response).map((row) => row?.BusinessPartnerRole);
+
+    if (isCreditTermsViolation({ terms, roles, cashTerms, creditRole })) {
+      throw new PermanentWebhookError(buildExistingCustomerCreditMessage({ cardCode, terms, creditRole }));
+    }
+
+    return { status: 'checked', terms, roleLookup: true };
   }
 
   // The tax number of this record belongs to a SAP customer that another HubSpot record already
@@ -372,6 +448,14 @@ export class S4DocumentBusinessPartnerResolver {
       creationConfig,
       salesArea,
       category,
+      logger: this.logger,
+    });
+
+    // Option 1 of the credit terms check: reads the payload just built, so it adds no SAP call and
+    // stops before any read or write of the creation (name check, POST).
+    assertNewCustomerCreditTerms({
+      createPayload,
+      creditTermsCheck: creationConfig?.creditTermsCheck,
       logger: this.logger,
     });
 

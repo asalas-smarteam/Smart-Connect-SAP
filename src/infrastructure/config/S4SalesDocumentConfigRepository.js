@@ -214,6 +214,30 @@ function normalizeAccountingClerk(raw) {
   };
 }
 
+// Opt-in credit terms check: each of its two options (`newCustomers`, `existingCustomers`) turns on
+// only with a literal `enabled: true`; with neither on the block is undefined and the config keeps
+// its previous shape. `cashTerms` is shared and may come out empty: the check then does not apply
+// (a warning is logged when it is evaluated), so a missing list can never reject every customer.
+function normalizeCreditTermsCheck(raw) {
+  const newCustomers = raw?.newCustomers?.enabled === true;
+  const existingCustomers = raw?.existingCustomers?.enabled === true;
+
+  if (!newCustomers && !existingCustomers) {
+    return undefined;
+  }
+
+  const cashTerms = Array.isArray(raw.cashTerms)
+    ? [...new Set(raw.cashTerms.map((term) => toNonEmptyString(term)?.toUpperCase()).filter(Boolean))]
+    : [];
+
+  return {
+    cashTerms,
+    creditRole: toNonEmptyString(raw.creditRole) ?? 'UKM000',
+    ...(newCustomers ? { newCustomers: { enabled: true } } : {}),
+    ...(existingCustomers ? { existingCustomers: { enabled: true } } : {}),
+  };
+}
+
 function normalizeValidityCheck(raw) {
   return raw?.enabled === true
     ? { enabled: true, timeZone: toNonEmptyString(raw.timeZone) ?? 'UTC' }
@@ -387,6 +411,7 @@ export class S4SalesDocumentConfigRepository {
             ? toFieldNameList(raw.completeCustomerFields)
             : undefined,
           accountingClerk: normalizeAccountingClerk(raw.accountingClerk),
+          creditTermsCheck: normalizeCreditTermsCheck(raw.creditTermsCheck),
         }),
       };
     } catch (error) {
