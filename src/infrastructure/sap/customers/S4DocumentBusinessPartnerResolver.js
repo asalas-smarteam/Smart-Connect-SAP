@@ -48,6 +48,16 @@ function readCollection(response) {
   return Array.isArray(response?.value) ? response.value : [];
 }
 
+// Records where the customer stands on an error that is about to be rethrown unchanged, so the
+// seller failure note can say whether the customer exists. Never replaces the error.
+function annotateCustomer(error, state, cardCode) {
+  if (error && typeof error === 'object' && !error.sellerNoteCustomer) {
+    error.sellerNoteCustomer = { state, cardCode };
+  }
+
+  return error;
+}
+
 export class S4DocumentBusinessPartnerResolver {
   constructor({
     transport,
@@ -182,17 +192,22 @@ export class S4DocumentBusinessPartnerResolver {
     let hubspotToken = null;
 
     if (syncPlan.shouldSyncBusinessPartnerIds) {
-      hubspotToken = await this.hubspotWebhookAdapter.getAccessToken({
-        tenantModels,
-        hubspotCredentials,
-      });
-      auditTrail.response_hubspot = await this.hubspotWebhookAdapter.updateBusinessPartnerIds({
-        token: hubspotToken,
-        payload,
-        cardCode,
-        syncCompany: syncPlan.shouldSyncCompanySapId,
-        syncContact: syncPlan.shouldSyncContactSapId,
-      });
+      try {
+        hubspotToken = await this.hubspotWebhookAdapter.getAccessToken({
+          tenantModels,
+          hubspotCredentials,
+        });
+        auditTrail.response_hubspot = await this.hubspotWebhookAdapter.updateBusinessPartnerIds({
+          token: hubspotToken,
+          payload,
+          cardCode,
+          syncCompany: syncPlan.shouldSyncCompanySapId,
+          syncContact: syncPlan.shouldSyncContactSapId,
+        });
+      } catch (error) {
+        // The customer is already in SAP (created now or found): only the HubSpot write failed.
+        throw annotateCustomer(error, businessPartnerResult.created === true ? 'created' : 'existing', cardCode);
+      }
     }
 
     return {
@@ -211,21 +226,29 @@ export class S4DocumentBusinessPartnerResolver {
   // errors propagate: a half-extended partner must stop the document, not be hidden.
   async buildFoundResult({ found, matchedBy, salesArea, creationConfig, category }) {
     const cardCode = toNonEmptyString(found.BusinessPartner);
-    const extension = await this.businessPartnerExtender.ensureExtended({
-      businessPartner: cardCode,
-      salesArea,
-      creationConfig,
-      category,
-    });
-    const extendedCompany = extension?.extended?.company === true
-      ? extension.requests.find((request) => request.CompanyCode)?.CompanyCode
-      : null;
-    const clerk = await this.customerCompleter.sendAccountingClerk({
-      businessPartner: cardCode,
-      companyCode: extendedCompany,
-      salesArea,
-      accountingClerk: creationConfig?.accountingClerk,
-    });
+    let extension;
+    let clerk;
+
+    try {
+      extension = await this.businessPartnerExtender.ensureExtended({
+        businessPartner: cardCode,
+        salesArea,
+        creationConfig,
+        category,
+      });
+      const extendedCompany = extension?.extended?.company === true
+        ? extension.requests.find((request) => request.CompanyCode)?.CompanyCode
+        : null;
+      clerk = await this.customerCompleter.sendAccountingClerk({
+        businessPartner: cardCode,
+        companyCode: extendedCompany,
+        salesArea,
+        accountingClerk: creationConfig?.accountingClerk,
+      });
+    } catch (error) {
+      // The customer already existed: only its extension failed. Same error, one fact added.
+      throw annotateCustomer(error, 'existing', cardCode);
+    }
 
     return {
       cardCode,
@@ -371,19 +394,26 @@ export class S4DocumentBusinessPartnerResolver {
       throw new Error('La creación del BusinessPartner en S/4 no devolvió BusinessPartner');
     }
 
-    const completion = [
-      await this.customerCompleter.completeGeneralData({
-        businessPartner: cardCode,
-        customer: createPayload.to_Customer,
-        fields: creationConfig?.completeCustomerFields,
-      }),
-      await this.customerCompleter.sendAccountingClerk({
-        businessPartner: cardCode,
-        companyCode: createPayload.to_Customer?.to_CustomerCompany?.[0]?.CompanyCode,
-        salesArea,
-        accountingClerk: creationConfig?.accountingClerk,
-      }),
-    ].filter(Boolean);
+    let completion;
+
+    try {
+      completion = [
+        await this.customerCompleter.completeGeneralData({
+          businessPartner: cardCode,
+          customer: createPayload.to_Customer,
+          fields: creationConfig?.completeCustomerFields,
+        }),
+        await this.customerCompleter.sendAccountingClerk({
+          businessPartner: cardCode,
+          companyCode: createPayload.to_Customer?.to_CustomerCompany?.[0]?.CompanyCode,
+          salesArea,
+          accountingClerk: creationConfig?.accountingClerk,
+        }),
+      ].filter(Boolean);
+    } catch (error) {
+      // The customer exists in SAP from the POST on. Same error, one fact added.
+      throw annotateCustomer(error, 'created', cardCode);
+    }
 
     return {
       cardCode,

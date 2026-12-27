@@ -135,6 +135,7 @@ describe('ProcessWebhookDealEventBatch', () => {
     expect(notifyWebhookFailure).toHaveBeenCalledWith({
       event,
       lastError: 'ItemCode is required',
+      error: expect.any(Error),
       tenantModels: { WebhookEvent: {} },
       portalId: 'portal-1',
     });
@@ -173,6 +174,7 @@ describe('ProcessWebhookDealEventBatch', () => {
     expect(notifyWebhookFailure).toHaveBeenCalledWith({
       event,
       lastError: 'SAP timeout',
+      error: expect.any(Error),
       tenantModels: { WebhookEvent: {} },
       portalId: 'portal-1',
     });

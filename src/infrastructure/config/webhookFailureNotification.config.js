@@ -68,6 +68,9 @@ function normalizeWebhookFailureNotificationConfig(value) {
     requiereReturnStage,
     stageToReturned,
     ...normalizeIntegrationStatus(value),
+    // Opt-in: only an explicit `sellerFailureNotes.enabled: true` switches the S/4 document failure
+    // note to the seller version. Absent otherwise, so the config keeps its current shape.
+    ...(value.sellerFailureNotes?.enabled === true ? { sellerFailureNotes: true } : {}),
   };
 }
 
