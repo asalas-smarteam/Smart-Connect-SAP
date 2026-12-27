@@ -1,3 +1,5 @@
+import { buildSellerFailureNote } from '#domain/webhooks/sellerFailureNote.service.js';
+
 // Best-effort side effect run after a webhook event permanently fails: it must
 // never throw back into the caller, or a HubSpot hiccup here would corrupt the
 // retry bookkeeping (`markFailed`) that already happened.
@@ -15,6 +17,7 @@ export function buildNotifyWebhookFailure({
   return async function notifyWebhookFailure({
     event,
     lastError,
+    error = null,
     tenantModels,
     portalId,
     revertStage = true,
@@ -50,7 +53,12 @@ export function buildNotifyWebhookFailure({
         return;
       }
 
-      const note = await hubspotClient.createNote(resolved.token, { body: lastError });
+      // Opt-in per tenant. Off (default): the body is `lastError`, as always. On: the seller version
+      // when the failure is one it covers; any other failure keeps `lastError`.
+      const sellerNote = config.sellerFailureNotes === true
+        ? buildSellerFailureNote({ error, lastError })
+        : null;
+      const note = await hubspotClient.createNote(resolved.token, { body: sellerNote?.body ?? lastError });
       await hubspotClient.associateObjectsDefault(resolved.token, 'note', note.id, 'deal', dealId);
 
       if (revertStage && config.requiereReturnStage && config.stageToReturned) {

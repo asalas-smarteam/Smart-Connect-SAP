@@ -52,6 +52,48 @@ describe('notifyWebhookFailure', () => {
     expect(deps.hubspotClient.updateDeal).not.toHaveBeenCalled();
   });
 
+  describe('sellerFailureNotes', () => {
+    function failure() {
+      const error = new Error('Para DO no se ha definido la región AM');
+      error.response = { status: 400, data: { error: { message: { value: error.message } } } };
+      error.sellerNoteContext = { sapOrigin: true, customer: { state: 'notCreated' }, zeroPricedMaterials: [] };
+      return error;
+    }
+
+    const onConfig = () => jest.fn().mockResolvedValue({
+      requireMessageHS: true, requiereReturnStage: false, stageToReturned: null, sellerFailureNotes: true,
+    });
+
+    it('off: the note body is the raw text even when the error carries context', async () => {
+      const deps = buildDeps();
+      const notifyWebhookFailure = buildNotifyWebhookFailure(deps);
+
+      await notifyWebhookFailure({ event, lastError: 'raw text', error: failure(), tenantModels: {}, portalId: 'p1' });
+
+      expect(deps.hubspotClient.createNote).toHaveBeenCalledWith('token-1', { body: 'raw text' });
+    });
+
+    it('on: the note is the seller version', async () => {
+      const deps = buildDeps({ getWebhookFailureNotificationConfig: onConfig() });
+      const notifyWebhookFailure = buildNotifyWebhookFailure(deps);
+
+      const error = failure();
+      await notifyWebhookFailure({ event, lastError: error.message, error, tenantModels: {}, portalId: 'p1' });
+
+      const { body } = deps.hubspotClient.createNote.mock.calls[0][1];
+      expect(body).toContain('La región "AM" no existe en SAP para el país DO.');
+    });
+
+    it('on: a failure without context keeps the raw text', async () => {
+      const deps = buildDeps({ getWebhookFailureNotificationConfig: onConfig() });
+      const notifyWebhookFailure = buildNotifyWebhookFailure(deps);
+
+      await notifyWebhookFailure({ event, lastError: 'raw text', error: new Error('x'), tenantModels: {}, portalId: 'p1' });
+
+      expect(deps.hubspotClient.createNote).toHaveBeenCalledWith('token-1', { body: 'raw text' });
+    });
+  });
+
   it('also reverts the dealstage when requiereReturnStage and stageToReturned are set', async () => {
     const deps = buildDeps({
       getWebhookFailureNotificationConfig: jest.fn().mockResolvedValue({

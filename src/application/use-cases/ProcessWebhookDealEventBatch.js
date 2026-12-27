@@ -350,7 +350,7 @@ export class ProcessWebhookDealEventBatch {
     } else {
       summary.errored += 1;
       this.appendErrorDetails(summary, event, error);
-      await this.notifyWebhookFailure({ event, lastError, tenantModels, portalId });
+      await this.notifyWebhookFailure({ event, lastError, error, tenantModels, portalId });
       // `errored` es el único estado reenviable: no hay documento en SAP, así que el asesor
       // corrige la data y vuelve a mandar. Este es el valor que se lo habilita.
       await this.safelyPublishIntegrationStatus({

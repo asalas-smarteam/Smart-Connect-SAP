@@ -44,6 +44,18 @@ describe('getWebhookFailureNotificationConfig', () => {
     });
   });
 
+  it('adds sellerFailureNotes only when explicitly enabled', async () => {
+    const read = async (value) => getWebhookFailureNotificationConfig({
+      tenantModels: {
+        Configuration: { findOne: jest.fn().mockReturnValue({ lean: jest.fn().mockResolvedValue({ value }) }) },
+      },
+    });
+
+    expect((await read({ requireMessageHS: true, sellerFailureNotes: { enabled: true } })).sellerFailureNotes).toBe(true);
+    expect(await read({ requireMessageHS: true, sellerFailureNotes: { enabled: 'true' } })).not.toHaveProperty('sellerFailureNotes');
+    expect(await read({ requireMessageHS: true })).not.toHaveProperty('sellerFailureNotes');
+  });
+
   it('normalizes an empty stageToReturned to null', async () => {
     const findOne = jest.fn().mockReturnValue({
       lean: jest.fn().mockResolvedValue({

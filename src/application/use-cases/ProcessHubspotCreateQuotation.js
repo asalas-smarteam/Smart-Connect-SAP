@@ -38,6 +38,22 @@ import { resolveS4QuotationUnitContext } from './s4QuotationUnits.js';
 // webhook-processing.composition.js). Kept only as a defensive default for direct
 // construction, e.g. tests that don't go through composition: it keeps the payload
 // byte-for-byte identical to what the adapter built before payload strategies existed.
+// Materials of the S/4 quotation payload that were sent with price 0 (the price travels as the
+// first pricing element of the item). Only what was really sent counts: an item without a pricing
+// element lets SAP decide the price, so it is never reported.
+function findZeroPricedMaterials(quotationPayload) {
+  const items = Array.isArray(quotationPayload?.to_Item) ? quotationPayload.to_Item : [];
+
+  return [...new Set(items
+    .filter((item) => {
+      const rate = item?.to_PricingElement?.[0]?.ConditionRateValue;
+
+      return rate !== undefined && rate !== null && rate !== '' && Number(rate) === 0;
+    })
+    .map((item) => toNonEmptyString(item?.Material))
+    .filter(Boolean))];
+}
+
 function createDefaultBusinessPartnerPayloadStrategyFactory() {
   return new BusinessPartnerPayloadStrategyFactory({
     legacyStrategy: new LegacyWhitelistBusinessPartnerPayloadStrategy(),
@@ -172,6 +188,10 @@ export class ProcessHubspotCreateQuotation {
     const sapOrderAdapter = sapCallRecorder.wrap(this.sapOrderAdapter);
     let quotationResponse = null;
     let cardCode = null;
+    // Facts for the seller failure note (S/4 only, read by the failure notifier when the tenant
+    // turned it on; they change nothing otherwise).
+    let isS4Flavor = false;
+    let resolvedCustomer = null;
 
     try {
       const context = await this.runtimeRepository.resolveRuntimeContext({
@@ -182,6 +202,7 @@ export class ProcessHubspotCreateQuotation {
         portalId,
       });
       context.tenantModels = tenantModels;
+      isS4Flavor = context.sapFlavor === SAP_FLAVORS.S4;
 
       const { mappings, sapConfig, hubspotCredentials, taxCodes, miscPriceCalculationConfig, discountConfig } = context;
 
@@ -323,6 +344,10 @@ export class ProcessHubspotCreateQuotation {
         salesArea,
       });
       cardCode = businessPartner.cardCode;
+      resolvedCustomer = {
+        state: businessPartner.businessPartnerResult?.created === true ? 'created' : 'existing',
+        cardCode,
+      };
       const {
         contactEmployeeResult,
         contactEmployeeFailures,
@@ -522,6 +547,17 @@ export class ProcessHubspotCreateQuotation {
         error.sapAudit = this.buildWebhookSapAudit(auditTrail);
       } catch {
         error.sapAudit = null;
+      }
+
+      if (isS4Flavor) {
+        // Where the customer stands: what the resolver recorded if it failed half way, else the
+        // customer the quotation step already had, else nothing was created.
+        error.sellerNoteContext = {
+          sapOrigin: sapCallRecorder.calls.some((call) => call?.ok === false
+            && (call.error === error || call.error?.message === error?.message)),
+          customer: error.sellerNoteCustomer ?? resolvedCustomer ?? { state: 'notCreated', cardCode: null },
+          zeroPricedMaterials: findZeroPricedMaterials(auditTrail?.payload_SAP?.quotation),
+        };
       }
 
       if (quotationResponse) {
