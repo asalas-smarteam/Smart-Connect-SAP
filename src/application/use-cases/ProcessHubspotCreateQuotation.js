@@ -169,6 +169,38 @@ function readQuotationTotals(entity) {
   };
 }
 
+// The HubSpot token that reaches this use case is only set when the business partner resolver had
+// to write customer ids back; for an existing customer it is null. The notices need a token to
+// write their note, so they ask for it through this provider: it returns the token that already
+// came, or requests one (once, shared by both notices, and only when a note is actually going to
+// be written). A failure is remembered, so the second notice does not retry, and each notice
+// records it in its own audit instead of throwing.
+function createNoticeTokenProvider({ token, hubspotWebhookAdapter, tenantModels, hubspotCredentials }) {
+  let pending = null;
+
+  return () => {
+    if (token) {
+      return Promise.resolve(token);
+    }
+    if (!pending) {
+      pending = Promise.resolve().then(() => hubspotWebhookAdapter.getAccessToken({
+        tenantModels,
+        hubspotCredentials,
+      }));
+    }
+    return pending;
+  };
+}
+
+// Resolves the token for a notice. Returns { token } or { error } and never throws.
+async function resolveNoticeToken(getToken) {
+  try {
+    return { token: typeof getToken === 'function' ? await getToken() : null };
+  } catch (error) {
+    return { error: error?.message ?? String(error) };
+  }
+}
+
 // Credit limit notice (opt-in `s4SalesDocument.creditLimitNotice`, S/4 only). Runs after the
 // quotation is created AND its SapDocumentLink is saved. It NEVER throws and never blocks: any
 // failure (SAP read, exchange rate, note) is logged and written to
@@ -184,7 +216,7 @@ async function runCreditLimitNotice({
   quotationResponse,
   cardCode,
   dealId,
-  token,
+  getToken,
   tenantModels,
   tenantKey,
   auditTrail,
@@ -297,10 +329,22 @@ async function runCreditLimitNotice({
     audit.exceedsBy = centsToDecimalString(evaluation.excessCents);
     stage = 'note';
 
+    const resolvedToken = await resolveNoticeToken(getToken);
+    if (resolvedToken.error !== undefined) {
+      audit.outcome = 'token_unavailable';
+      audit.error = resolvedToken.error;
+      logger.error?.({
+        msg: 'S/4 credit limit notice not written: the HubSpot token could not be obtained; the quotation is not affected',
+        dealId,
+        error: resolvedToken.error,
+      });
+      return;
+    }
+
     const result = await notify({
       tenantModels,
       tenantKey,
-      token,
+      token: resolvedToken.token,
       dealId,
       body: buildCreditLimitNoticeBody({
         quotationNumber: quotationResponse?.DocumentNumber ?? quotationResponse?.DocEntry ?? null,
@@ -448,7 +492,7 @@ async function runPriceFloorNotice({
   salesArea,
   priceConditionType,
   dealId,
-  token,
+  getToken,
   tenantModels,
   tenantKey,
   auditTrail,
@@ -541,10 +585,22 @@ async function runPriceFloorNotice({
     audit.belowMinimum = violations.map(describeViolationForAudit);
     stage = 'note';
 
+    const resolvedToken = await resolveNoticeToken(getToken);
+    if (resolvedToken.error !== undefined) {
+      audit.outcome = 'token_unavailable';
+      audit.error = resolvedToken.error;
+      logger.error?.({
+        msg: 'S/4 price floor notice not written: the HubSpot token could not be obtained; the quotation is not affected',
+        dealId,
+        error: resolvedToken.error,
+      });
+      return;
+    }
+
     const result = await notify({
       tenantModels,
       tenantKey,
-      token,
+      token: resolvedToken.token,
       dealId,
       body: buildPriceFloorNoticeBody({
         quotationNumber: quotationResponse?.DocumentNumber ?? quotationResponse?.DocEntry ?? null,
@@ -970,6 +1026,14 @@ export class ProcessHubspotCreateQuotation {
       // write-back on purpose: from here on a retry of this event finds the link and returns early
       // (see "Idempotency" above), so the notice runs at most once per quotation, and a failing
       // write-back can neither repeat it nor lose it. It never throws.
+      // Shared by both notices: no call at all unless one of them has a note to write.
+      const getNoticeToken = createNoticeTokenProvider({
+        token: hubspotToken,
+        hubspotWebhookAdapter: this.hubspotWebhookAdapter,
+        tenantModels,
+        hubspotCredentials,
+      });
+
       if (isS4Flavor && salesDocumentConfig.creditLimitNotice?.enabled === true) {
         await runCreditLimitNotice({
           settings: salesDocumentConfig.creditLimitNotice,
@@ -978,7 +1042,7 @@ export class ProcessHubspotCreateQuotation {
           quotationResponse,
           cardCode,
           dealId,
-          token: hubspotToken,
+          getToken: getNoticeToken,
           tenantModels,
           tenantKey,
           auditTrail,
@@ -1002,7 +1066,7 @@ export class ProcessHubspotCreateQuotation {
           salesArea,
           priceConditionType: salesDocumentConfig.priceConditionType ?? null,
           dealId,
-          token: hubspotToken,
+          getToken: getNoticeToken,
           tenantModels,
           tenantKey,
           auditTrail,
