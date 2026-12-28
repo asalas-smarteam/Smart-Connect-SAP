@@ -1,6 +1,7 @@
 import SyncS4LineItemPricesByPriceList from '#application/use-cases/SyncS4LineItemPricesByPriceList.js';
 import HubspotLineItemPriceClient from '#infrastructure/external-services/HubspotLineItemPriceClient.js';
 import S4PriceListClient from '#infrastructure/sap/S4PriceListClient.js';
+import S4ExchangeRateReader from '#infrastructure/sap/currency/S4ExchangeRateReader.js';
 import TenantLineItemPriceConfigRepository from '#infrastructure/repositories/TenantLineItemPriceConfigRepository.js';
 import { createSapTransport } from '#infrastructure/sap/transport/sapTransportFactory.js';
 import { createSapCallRecorder } from '#infrastructure/sap/sapCallRecorder.js';
@@ -31,6 +32,14 @@ export function createS4PriceListClient({ sapConfig }) {
   });
 }
 
+// Same per-invocation transport as the price list client. Only used with
+// `s4PriceList.currencyConversion` on.
+export function createS4ExchangeRateReader({ sapConfig }) {
+  return new S4ExchangeRateReader({
+    transport: createSapTransport({ sapFlavor: SAP_FLAVORS.S4, config: sapConfig }),
+  });
+}
+
 export function buildSyncS4LineItemPrices({
   syncLogGateway,
   listWritablePropertyNames = hubspotClient.listWritablePropertyNames,
@@ -38,6 +47,8 @@ export function buildSyncS4LineItemPrices({
   return new SyncS4LineItemPricesByPriceList({
     credentialRepository: new TenantLineItemPriceConfigRepository(),
     createPriceListClient: createS4PriceListClient,
+    // Explicit, like the pieces below: without it the conversion option would silently do nothing.
+    createExchangeRateReader: createS4ExchangeRateReader,
     hubspotPriceClient: new HubspotLineItemPriceClient(),
     buildErrorResponseSnapshot: syncLogGateway
       ? (error) => syncLogGateway.buildErrorResponseSnapshot(error)

@@ -56,6 +56,24 @@ function normalizeDefaultPriceListBySalesArea(value, log = console) {
   return normalized;
 }
 
+// `s4PriceList.currencyConversion`: only a literal `enabled: true` turns it on. `maxRateAgeDays` is
+// optional: a number (or numeric string) of 0 or more; anything else means "no limit".
+function normalizeCurrencyConversion(value) {
+  if (value?.enabled !== true) {
+    return null;
+  }
+
+  const raw = value.maxRateAgeDays;
+  const maxRateAgeDays = typeof raw === 'number' || (typeof raw === 'string' && raw.trim() !== '')
+    ? Number(raw)
+    : null;
+
+  return {
+    enabled: true,
+    maxRateAgeDays: Number.isFinite(maxRateAgeDays) && maxRateAgeDays >= 0 ? maxRateAgeDays : null,
+  };
+}
+
 function normalizeTaxSettings(configuration) {
   const rawConfiguration = typeof configuration?.toObject === 'function'
     ? configuration.toObject()
@@ -183,6 +201,11 @@ export class TenantLineItemPriceConfigRepository {
       // Opt-in: only an explicit `sellerNotes.enabled: true` switches the price notes to the seller
       // version (plain-Spanish reasons, no technical detail, grouped lines, not repeated).
       ...(value.sellerNotes?.enabled === true ? { sellerNotes: true } : {}),
+      // Opt-in: only an explicit `currencyConversion.enabled: true` converts a price listed in
+      // another currency to the deal currency. Absent when off, so the config keeps its shape.
+      ...(normalizeCurrencyConversion(value.currencyConversion)
+        ? { currencyConversion: normalizeCurrencyConversion(value.currencyConversion) }
+        : {}),
       conditionType: toNonEmptyString(value.conditionType)?.toUpperCase() ?? 'ZPR0',
       defaultPriceListType,
       defaultPriceListBySalesArea: normalizeDefaultPriceListBySalesArea(
