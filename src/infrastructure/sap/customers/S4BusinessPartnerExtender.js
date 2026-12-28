@@ -77,12 +77,18 @@ export class S4BusinessPartnerExtender {
 
   // Returns null when the feature is off or does not apply; otherwise { extended, requests }
   // where `requests` lists what was written (paths and keys only, no field values).
+  //
+  // `beforeWrites` is optional. When given, it is awaited with the customer data this method
+  // already read (`{ customer, salesAreaPlan }`) after everything was validated and before the
+  // first write, so a caller can refuse the customer without a second read and without the
+  // customer having been extended. It is not called when nothing is read (feature off).
   async ensureExtended({
     businessPartner,
     salesArea,
     creationConfig,
     created = false,
     category = 'organization',
+    beforeWrites = null,
   } = {}) {
     const settings = creationConfig?.extendExisting;
     const key = toNonEmptyString(businessPartner);
@@ -112,6 +118,8 @@ export class S4BusinessPartnerExtender {
     const salesAreaPlan = salesAreaComplete
       ? this.planSalesArea({ key, salesArea, customer, settings, creationConfig })
       : null;
+
+    await beforeWrites?.({ customer, salesAreaPlan });
 
     if (companyCode) {
       await this.extendCompany({ key, companyCode, customer, settings, result, salesArea, creationConfig });
