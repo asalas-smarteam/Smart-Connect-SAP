@@ -44,6 +44,32 @@ export const CONDITION_RECORD_SELECT = [
   'ConditionIsDeleted',
 ].join(',');
 
+// Quantity scales (only read with `s4PriceList.quantityScales` on). The header fields live on the
+// condition record; the tiers are rows of a separate entity set keyed by record, sequential
+// number and scale line.
+export const CONDITION_SCALE_PATH = '/API_SLSPRICINGCONDITIONRECORD_SRV/A_SlsPrcgCndnRecordScale';
+
+export const CONDITION_SCALE_HEADER_SELECT = [
+  'ConditionRecord',
+  'PricingScaleType',
+  'PricingScaleBasis',
+  'ConditionScaleQuantityUnit',
+  'ConditionScaleAmountCurrency',
+  'ConditionCurrency',
+].join(',');
+
+export const CONDITION_SCALE_ROW_SELECT = [
+  'ConditionRecord',
+  'ConditionSequentialNumber',
+  'ConditionScaleLine',
+  'ConditionScaleQuantity',
+  'ConditionScaleQuantityUnit',
+  'ConditionScaleAmount',
+  'ConditionScaleAmountCurrency',
+  'ConditionRateValue',
+  'ConditionCurrency',
+].join(',');
+
 const enc = encodeURIComponent;
 
 function equalsLiteral(field, value) {
@@ -177,6 +203,57 @@ export class S4PriceListClient {
         $filter: enc(conditions.join(' and ')),
       },
     });
+  }
+
+  // Header + tier rows of ONE condition record, normalized. Two reads, and the rows are only read
+  // when the header says the record has a scale (PricingScaleBasis not empty: nearly every record
+  // has none), so a record without scale costs a single small read. Returns null when the record
+  // is not found. Throws on a transport error: the caller decides how to degrade.
+  async fetchScale({ conditionRecord }) {
+    const record = toNonEmptyString(conditionRecord);
+
+    if (!record) {
+      return null;
+    }
+
+    const filter = enc(equalsLiteral('ConditionRecord', record));
+    const headerRows = await this.transport.fetchAll({
+      path: CONDITION_RECORD_PATH,
+      query: { $select: CONDITION_SCALE_HEADER_SELECT, $filter: filter },
+    });
+    const header = (Array.isArray(headerRows) ? headerRows : [])
+      .find((row) => toNonEmptyString(row?.ConditionRecord) === record);
+
+    if (!header) {
+      return null;
+    }
+
+    const hasScale = Boolean(toNonEmptyString(header.PricingScaleBasis));
+    const scaleRows = hasScale
+      ? await this.transport.fetchAll({
+        path: CONDITION_SCALE_PATH,
+        query: { $select: CONDITION_SCALE_ROW_SELECT, $filter: filter },
+      })
+      : [];
+
+    return {
+      conditionRecord: record,
+      pricingScaleType: toNonEmptyString(header.PricingScaleType),
+      pricingScaleBasis: toNonEmptyString(header.PricingScaleBasis),
+      scaleQuantityUnit: toNonEmptyString(header.ConditionScaleQuantityUnit),
+      scaleAmountCurrency: toNonEmptyString(header.ConditionScaleAmountCurrency),
+      conditionCurrency: toNonEmptyString(header.ConditionCurrency),
+      rows: (Array.isArray(scaleRows) ? scaleRows : []).map((row) => ({
+        sequentialNumber: toNonEmptyString(row?.ConditionSequentialNumber),
+        scaleLine: toNonEmptyString(row?.ConditionScaleLine),
+        scaleQuantity: row?.ConditionScaleQuantity,
+        scaleQuantityUnit: toNonEmptyString(row?.ConditionScaleQuantityUnit),
+        scaleAmount: row?.ConditionScaleAmount,
+        scaleAmountCurrency: toNonEmptyString(row?.ConditionScaleAmountCurrency),
+        rateValue: row?.ConditionRateValue,
+        conditionCurrency: toNonEmptyString(row?.ConditionCurrency),
+      })),
+    };
   }
 
   async fetchConditionCandidates({ conditionType, material, salesArea, date }) {

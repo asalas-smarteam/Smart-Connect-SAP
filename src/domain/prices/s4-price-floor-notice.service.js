@@ -115,21 +115,32 @@ export function findPriceFloorViolations({
   listPrices,
   maxDiscountPercent,
   headerCurrency = null,
+  adjustListPrice = null,
 }) {
   const violations = [];
   const list = Array.isArray(items) ? items : [];
 
   list.forEach((item, index) => {
     const material = toNonEmptyString(item?.Material);
-    const listPrice = material ? listPrices?.[material] : null;
+    const rawListPrice = material ? listPrices?.[material] : null;
+
+    if (!rawListPrice) {
+      return;
+    }
+
+    const lineCurrency = (toNonEmptyString(item?.to_PricingElement?.[0]?.ConditionCurrency)
+      ?? toNonEmptyString(headerCurrency))?.toUpperCase() ?? null;
+    // Optional hook (quantity tier, currency conversion): it returns the list price to compare
+    // against, or null when this line cannot be compared. Without it the list price is used as is.
+    const listPrice = typeof adjustListPrice === 'function'
+      ? adjustListPrice({ listPrice: rawListPrice, item, lineCurrency, material })
+      : rawListPrice;
     const listUnitPrice = listPrice ? normalizeNumber(listPrice.price, null) : null;
 
     if (!Number.isFinite(listUnitPrice) || listUnitPrice <= 0) {
       return;
     }
 
-    const lineCurrency = (toNonEmptyString(item?.to_PricingElement?.[0]?.ConditionCurrency)
-      ?? toNonEmptyString(headerCurrency))?.toUpperCase() ?? null;
     const listCurrency = toNonEmptyString(listPrice.currency)?.toUpperCase() ?? null;
 
     if (!lineCurrency || lineCurrency !== listCurrency) {

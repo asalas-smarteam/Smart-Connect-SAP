@@ -18,6 +18,7 @@ import TenantLineItemPriceConfigRepository from '#infrastructure/repositories/Te
 import { wrapS4TransportWithRecorder } from './recordedS4Transport.js';
 import { S4DocumentBusinessPartnerResolver } from '../customers/S4DocumentBusinessPartnerResolver.js';
 import { S4CreditExposureReader } from '../customers/S4CreditExposureReader.js';
+import { S4ExchangeRateReader } from '../currency/S4ExchangeRateReader.js';
 import { B1DocumentBusinessPartnerResolver } from '#application/use-cases/businessPartner/B1DocumentBusinessPartnerResolver.js';
 
 // Los builders son funciones puras; el puerto pide un objeto con el método, así que se
@@ -57,6 +58,9 @@ export function createSalesDocumentStrategy({ sapFlavor, sapConfig, sapCallRecor
       // Only used when s4SalesDocument.creditLimitNotice is on (read-only lookups on the same
       // recorded transport).
       creditExposureReader: new S4CreditExposureReader({ transport }),
+      // Only used by the price floor notice with `s4PriceList.currencyConversion` on (same recorded
+      // transport, read-only).
+      exchangeRateReader: new S4ExchangeRateReader({ transport }),
       quotationUnitResolver: new S4QuotationUnitResolver({
         priceListClient: new S4PriceListClient({ transport }),
         priceListConfigRepository: deps.priceListConfigRepository ?? new TenantLineItemPriceConfigRepository(),
