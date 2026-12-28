@@ -189,3 +189,84 @@ describe('S4QuotationUnitResolver', () => {
     expect(priceListClient.fetchConditionCandidates.mock.calls[0][0].conditionType).toBe('ZPRX');
   });
 });
+
+describe('S4QuotationUnitResolver.resolveListPrices', () => {
+  it('returns the unit price, currency and pricing quantity of the selected record', async () => {
+    const { resolver } = build({
+      candidatesByMaterial: { M1: [candidate({ conditionRateValue: 2700, conditionQuantity: 1000 })] },
+    });
+
+    const result = await resolver.resolveListPrices(args());
+
+    expect(result.warnings).toEqual([]);
+    expect(result.listPricesByMaterial.M1).toEqual({
+      price: 2.7,
+      currency: 'USD',
+      conditionQuantity: 1000,
+      conditionQuantityUnit: 'KG',
+      source: 'customerPriceList',
+    });
+  });
+
+  it('uses the same selection as the unit lookup and reads each material once', async () => {
+    const { resolver, priceListClient } = build({
+      candidatesByMaterial: {
+        M1: [candidate(), candidate({ conditionRecord: '0000000002', priceListType: 'ZC', conditionRateValue: 500 })],
+      },
+    });
+
+    const result = await resolver.resolveListPrices(args({ materials: ['M1', 'M1'] }));
+
+    expect(priceListClient.fetchConditionCandidates).toHaveBeenCalledTimes(1);
+    expect(result.listPricesByMaterial.M1.price).toBeCloseTo(1.02);
+  });
+
+  it('returns the record currency as it is, without converting it', async () => {
+    const { resolver } = build({
+      candidatesByMaterial: { M1: [candidate({ conditionCurrency: 'DOP' })] },
+    });
+
+    const result = await resolver.resolveListPrices(args({ dealCurrency: 'USD' }));
+
+    expect(result.listPricesByMaterial.M1.currency).toBe('DOP');
+  });
+
+  it('leaves out a material without an applicable record, without a warning', async () => {
+    const { resolver } = build({ candidatesByMaterial: {} });
+
+    const result = await resolver.resolveListPrices(args());
+
+    expect(result).toEqual({ listPricesByMaterial: {}, warnings: [] });
+  });
+
+  it('a failed read of one material does not stop the others and never throws', async () => {
+    const { resolver } = build({
+      candidatesByMaterial: { M1: [candidate()], M2: [candidate({ material: 'M2' })] },
+      failMaterial: 'M1',
+    });
+
+    const result = await resolver.resolveListPrices(args({ materials: ['M1', 'M2'] }));
+
+    expect(Object.keys(result.listPricesByMaterial)).toEqual(['M2']);
+    expect(result.warnings).toEqual([expect.objectContaining({ code: 'list_price_lookup_failed', material: 'M1' })]);
+  });
+
+  it('a failed context read yields one warning and no prices, without throwing', async () => {
+    const { resolver, priceListClient } = build({ config: new Error('no config') });
+
+    const result = await resolver.resolveListPrices(args());
+
+    expect(result.listPricesByMaterial).toEqual({});
+    expect(result.warnings).toEqual([expect.objectContaining({ code: 'list_price_lookup_failed' })]);
+    expect(priceListClient.fetchConditionCandidates).not.toHaveBeenCalled();
+  });
+
+  it('reads nothing without materials', async () => {
+    const { resolver, priceListConfigRepository } = build();
+
+    const result = await resolver.resolveListPrices(args({ materials: [] }));
+
+    expect(result).toEqual({ listPricesByMaterial: {}, warnings: [] });
+    expect(priceListConfigRepository.resolveS4PriceListConfig).not.toHaveBeenCalled();
+  });
+});
