@@ -56,25 +56,13 @@ export class S4QuotationUnitResolver {
       return { unitsByMaterial, warnings };
     }
 
-    const { config, salesArea, customerPriceListType, defaultPriceListType } = context;
     const date = this.now();
 
     for (const material of uniqueMaterials) {
       try {
         // eslint-disable-next-line no-await-in-loop
-        const candidates = await this.priceListClient.fetchConditionCandidates({
-          conditionType: toNonEmptyString(conditionType) ?? config.conditionType,
-          material,
-          salesArea,
-          date,
-        });
-        const resolved = resolveS4PriceForMaterial({
-          candidates,
-          customer,
-          customerPriceListType,
-          defaultPriceListType,
-          dealCurrency,
-          customerPrice: config.customerPrice === true,
+        const { resolved } = await this.lookupPrice({
+          context, material, customer, dealCurrency, conditionType, date,
         });
         const unit = toNonEmptyString(resolved?.conditionQuantityUnit);
 
@@ -99,6 +87,94 @@ export class S4QuotationUnitResolver {
     }
 
     return { unitsByMaterial, warnings };
+  }
+
+  // SAP list price of each material, for the price floor notice. Same record selection as the unit
+  // lookup (lookupPrice), read-only, and it never throws: a failed read becomes a warning and the
+  // material simply has no entry. `price` is the price of ONE unit (rate / ConditionQuantity);
+  // `conditionQuantity` is the quantity the record prices per, so a caller that sent a rate without
+  // its own quantity can turn it into a unit price the same way. The currency is returned as it is:
+  // comparing or converting it is the caller's decision (this method never converts).
+  async resolveListPrices({
+    tenantModels,
+    customer,
+    salesOrganization,
+    distributionChannel,
+    dealCurrency = null,
+    conditionType = null,
+    materials = [],
+  }) {
+    const listPricesByMaterial = {};
+    const warnings = [];
+    const uniqueMaterials = [...new Set((Array.isArray(materials) ? materials : []).filter(Boolean))];
+
+    if (uniqueMaterials.length === 0) {
+      return { listPricesByMaterial, warnings };
+    }
+
+    let context;
+    try {
+      context = await this.readContext({ tenantModels, customer, salesOrganization, distributionChannel });
+    } catch (error) {
+      warnings.push({
+        code: 'list_price_lookup_failed',
+        message: `Could not read the price list data needed to find the list price: ${describeError(error)}`,
+      });
+      return { listPricesByMaterial, warnings };
+    }
+
+    const date = this.now();
+
+    for (const material of uniqueMaterials) {
+      try {
+        // eslint-disable-next-line no-await-in-loop
+        const { resolved, candidates } = await this.lookupPrice({
+          context, material, customer, dealCurrency, conditionType, date,
+        });
+
+        if (resolved) {
+          const record = (Array.isArray(candidates) ? candidates : [])
+            .find((candidate) => resolved.conditionRecord && candidate?.conditionRecord === resolved.conditionRecord);
+
+          listPricesByMaterial[material] = {
+            price: resolved.price,
+            currency: resolved.currency,
+            conditionQuantity: record?.conditionQuantity ?? null,
+            conditionQuantityUnit: resolved.conditionQuantityUnit,
+            source: resolved.source,
+          };
+        }
+      } catch (error) {
+        warnings.push({
+          code: 'list_price_lookup_failed',
+          material,
+          message: `Could not read the list price of material ${material}: ${describeError(error)}`,
+        });
+      }
+    }
+
+    return { listPricesByMaterial, warnings };
+  }
+
+  // One material: the condition records in force and the one SAP would price with.
+  async lookupPrice({ context, material, customer, dealCurrency, conditionType, date }) {
+    const { config, salesArea, customerPriceListType, defaultPriceListType } = context;
+    const candidates = await this.priceListClient.fetchConditionCandidates({
+      conditionType: toNonEmptyString(conditionType) ?? config.conditionType,
+      material,
+      salesArea,
+      date,
+    });
+    const resolved = resolveS4PriceForMaterial({
+      candidates,
+      customer,
+      customerPriceListType,
+      defaultPriceListType,
+      dealCurrency,
+      customerPrice: config.customerPrice === true,
+    });
+
+    return { resolved, candidates };
   }
 
   async readContext({ tenantModels, customer, salesOrganization, distributionChannel }) {

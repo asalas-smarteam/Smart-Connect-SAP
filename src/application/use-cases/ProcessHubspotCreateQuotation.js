@@ -41,6 +41,13 @@ import {
   readCreditExposureFigures,
   toCents,
 } from '#domain/business-partners/s4-credit-limit-notice.service.js';
+import {
+  PRICE_FLOOR_OUTCOMES,
+  buildPriceFloorNoticeBody,
+  describeViolationForAudit,
+  findPriceFloorViolations,
+  resolveMaxDiscountPercent,
+} from '#domain/prices/s4-price-floor-notice.service.js';
 
 // Dead in production since composition always passes an explicit factory (see
 // webhook-processing.composition.js). Kept only as a defensive default for direct
@@ -316,6 +323,133 @@ async function runCreditLimitNotice({
   }
 }
 
+// Price floor notice (opt-in `s4SalesDocument.priceFloorNotice`, S/4 only). Runs after the quotation
+// is created AND its SapDocumentLink is saved, like the credit limit notice, and like it NEVER
+// throws and never blocks: any failure (SAP read, note) is logged and written to
+// `auditTrail.response_SAP.priceFloorNotice`, and the quotation stays valid.
+//
+// Without a usable percentage (neither general nor for the sales organization) it does nothing,
+// not even a SAP read, and logs it. Only lines that were sent with a price are looked up.
+async function runPriceFloorNotice({
+  settings,
+  listPriceReader,
+  notify,
+  quotationResponse,
+  quotationPayload,
+  lineItems,
+  cardCode,
+  salesArea,
+  priceConditionType,
+  dealId,
+  token,
+  tenantModels,
+  tenantKey,
+  auditTrail,
+  logger,
+}) {
+  const audit = { outcome: null, noteWritten: false };
+  let stage = 'list_prices';
+
+  auditTrail.response_SAP.priceFloorNotice = audit;
+
+  try {
+    const maxDiscountPercent = resolveMaxDiscountPercent({
+      settings,
+      salesOrganization: salesArea.salesOrganization,
+    });
+
+    if (maxDiscountPercent === null) {
+      audit.outcome = PRICE_FLOOR_OUTCOMES.NO_PERCENT;
+      logger.warn?.({
+        msg: 'S/4 price floor notice not applied: no maximum discount percentage is configured',
+        dealId,
+        salesOrganization: salesArea.salesOrganization ?? null,
+      });
+      return;
+    }
+
+    if (typeof listPriceReader?.resolveListPrices !== 'function' || typeof notify !== 'function') {
+      audit.outcome = PRICE_FLOOR_OUTCOMES.NOT_WIRED;
+      logger.warn?.({ msg: 'S/4 price floor notice not applied: list price reader or notifier is not wired', dealId });
+      return;
+    }
+
+    audit.maxDiscountPercent = maxDiscountPercent;
+
+    const items = Array.isArray(quotationPayload?.to_Item) ? quotationPayload.to_Item : [];
+    const materials = [...new Set(items
+      .filter((item) => item?.to_PricingElement?.[0])
+      .map((item) => toNonEmptyString(item.Material))
+      .filter(Boolean))];
+
+    if (materials.length === 0) {
+      audit.outcome = PRICE_FLOOR_OUTCOMES.NOTHING_TO_COMPARE;
+      return;
+    }
+
+    const { listPricesByMaterial, warnings } = await listPriceReader.resolveListPrices({
+      tenantModels,
+      customer: cardCode,
+      salesOrganization: salesArea.salesOrganization,
+      distributionChannel: salesArea.distributionChannel,
+      dealCurrency: salesArea.currency,
+      conditionType: priceConditionType,
+      materials,
+    });
+
+    if (Array.isArray(warnings) && warnings.length > 0) {
+      audit.warnings = warnings;
+      logger.warn?.({ msg: 'S/4 price floor notice: some list prices could not be read', dealId, warnings });
+    }
+
+    const violations = findPriceFloorViolations({
+      items,
+      lineItems,
+      listPrices: listPricesByMaterial,
+      maxDiscountPercent,
+      headerCurrency: quotationPayload?.TransactionCurrency ?? salesArea.currency,
+    });
+
+    audit.listPricesFound = Object.keys(listPricesByMaterial ?? {}).length;
+
+    if (violations.length === 0) {
+      audit.outcome = PRICE_FLOOR_OUTCOMES.WITHIN_FLOOR;
+      return;
+    }
+
+    audit.belowMinimum = violations.map(describeViolationForAudit);
+    stage = 'note';
+
+    const result = await notify({
+      tenantModels,
+      tenantKey,
+      token,
+      dealId,
+      body: buildPriceFloorNoticeBody({
+        quotationNumber: quotationResponse?.DocumentNumber ?? quotationResponse?.DocEntry ?? null,
+        violations,
+        maxDiscountPercent,
+      }),
+    });
+
+    audit.noteWritten = result?.written === true;
+    audit.outcome = audit.noteWritten ? PRICE_FLOOR_OUTCOMES.NOTIFIED : PRICE_FLOOR_OUTCOMES.NOTE_NOT_WRITTEN;
+    if (!audit.noteWritten) {
+      audit.noteReason = result?.reason ?? 'unknown';
+    }
+  } catch (error) {
+    audit.outcome = PRICE_FLOOR_OUTCOMES.FAILED;
+    audit.stage = stage;
+    audit.error = error?.message ?? String(error);
+    logger.error?.({
+      msg: 'S/4 price floor notice failed; the quotation is not affected',
+      dealId,
+      stage,
+      error: audit.error,
+    });
+  }
+}
+
 export class ProcessHubspotCreateQuotation {
   constructor({
     runtimeRepository,
@@ -334,10 +468,13 @@ export class ProcessHubspotCreateQuotation {
     createSapCallRecorder = createNoopSapCallRecorder,
     // Writes the credit limit notice on the deal; only used when the tenant turned it on.
     notifyCreditLimitNotice = null,
+    // Writes the price floor notice on the deal; only used when the tenant turned it on.
+    notifyPriceFloorNotice = null,
     logger = { warn: () => {} },
   }) {
     this.createSapCallRecorder = createSapCallRecorder;
     this.notifyCreditLimitNotice = notifyCreditLimitNotice;
+    this.notifyPriceFloorNotice = notifyPriceFloorNotice;
     this.runtimeRepository = runtimeRepository;
     this.sapOrderAdapter = sapOrderAdapter;
     this.sapQuotationAdapter = sapQuotationAdapter;
@@ -715,6 +852,28 @@ export class ProcessHubspotCreateQuotation {
           notify: this.notifyCreditLimitNotice,
           quotationResponse,
           cardCode,
+          dealId,
+          token: hubspotToken,
+          tenantModels,
+          tenantKey,
+          auditTrail,
+          logger: this.logger,
+        });
+      }
+
+      // Opt-in price floor notice, same placement and same guarantees as the credit limit notice
+      // above (runs once per quotation, never throws, never blocks).
+      if (isS4Flavor && salesDocumentConfig.priceFloorNotice?.enabled === true) {
+        await runPriceFloorNotice({
+          settings: salesDocumentConfig.priceFloorNotice,
+          listPriceReader: quotationUnitResolver,
+          notify: this.notifyPriceFloorNotice,
+          quotationResponse,
+          quotationPayload,
+          lineItems,
+          cardCode,
+          salesArea,
+          priceConditionType: salesDocumentConfig.priceConditionType ?? null,
           dealId,
           token: hubspotToken,
           tenantModels,

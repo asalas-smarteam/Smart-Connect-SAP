@@ -321,6 +321,29 @@ Example (invented values):
     "creditLimitNotice": { "enabled": true, "creditSegment": "ZGMQ000" }
 }}
 
+Option `priceFloorNotice` (minimum price warning when creating a quotation): optional and **off by default** (the key is absent); only `"enabled": true` turns it on. S/4HANA only (Business One does not change). Off or absent: no extra SAP call and nothing is written on the deal.
+- Settings (configuration, never code): `maxDiscountPercent` (general) and, optionally, `maxDiscountPercentBySalesOrganization` (`{ "ORG": percent }`, keys compared upper-cased). A percentage must be a finite number from 0 to 100 (0 is valid: nothing below list); anything else is treated as not configured, and an invalid per-organization entry is dropped. The key is the SAP **sales organization** of the quotation (deal mapping first, then the config default, the same resolution `quotationTypeBySalesArea` and the header use); it is the only company-level key known when the quotation is built. An organization without an entry uses `maxDiscountPercent`.
+- Enabled but no usable percentage (neither general nor for the organization): nothing is checked, no SAP read is made, and a warning is logged (`outcome: skipped_no_percent` in the audit).
+- What it does: after the quotation is created **and** its link is saved (before the HubSpot write-back), each line is compared with `SAP list price * (1 - percent / 100)`. A line is flagged only when its final price is strictly **below** that minimum (equal does not warn). All flagged lines go in ONE note on the deal with, per line, the product, the price, the minimum and the difference. It never blocks: the quotation is created anyway.
+- Prices: the "final price" is the manual price condition actually sent on the item; the "list price" is the one `resolveS4PriceForMaterial` selects (the same record selection the price sync and the unit lookup use). Both are compared as the price of ONE unit: with `priceUnit` on the item carries `ConditionQuantity 1`, so the rate is the unit price; without it SAP prices the rate per the pricing unit of the list record, so the rate is divided by that record's quantity.
+- Skipped lines (no warning): no price sent (SAP priced it), no SAP list price, a non-positive list price, or a list price in a currency different from the line currency (never converted; the line currency is the item's `ConditionCurrency`, else the quotation `TransactionCurrency`, and an unknown one is not compared).
+- Extra SAP calls per quotation: one read of the customer sales area plus, per distinct priced material, the same two condition-record reads the unit lookup makes. The note follows `requireMessageHS` (off: not written). If anything fails (SAP read, note) the quotation stays valid, the event is not retried or failed, and the detail is in the log and in `sapAudit.responseSap.priceFloorNotice` (`outcome`, `belowMinimum`, warnings).
+- Does not apply to editing (`updateQuotation`).
+
+Example (invented values):
+
+{ "key": "s4SalesDocument", "value": {
+    "quotationType": "ZQ01",
+    "salesOrganization": "1000",
+    "distributionChannel": "10",
+    "priceConditionType": "ZPR0",
+    "priceFloorNotice": {
+        "enabled": true,
+        "maxDiscountPercent": 10,
+        "maxDiscountPercentBySalesOrganization": { "2000": 15 }
+    }
+}}
+
 Detalle: s4BusinessPartnerCreation
 Controla cómo se arma el payload de creación del cliente (BusinessPartner, Customer) en SAP S/4HANA cuando el cliente no existe en el sistema. Los códigos de grupo, rol, sociedad, grupo de cuentas y lista de precios los define el equipo funcional de SAP del cliente, no la integración. Solo aplica a SAP S/4HANA.
 

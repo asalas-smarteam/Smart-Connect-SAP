@@ -25,6 +25,7 @@ import hubspotClient from '#infrastructure/hubspot/hubspot-client.adapter.js';
 import HubspotWebhookAdapter from '#infrastructure/hubspot/HubspotWebhookAdapter.js';
 import { buildPublishIntegrationStatus } from '#infrastructure/hubspot/dealIntegrationStatus.service.js';
 import { buildNotifyCreditLimitNotice } from '#infrastructure/hubspot/creditLimitNoticeNotifier.service.js';
+import { buildNotifyPriceFloorNotice } from '#infrastructure/hubspot/priceFloorNoticeNotifier.service.js';
 import { buildNotifyWebhookFailure } from '#infrastructure/hubspot/webhookFailureNotifier.service.js';
 import logger from '#infrastructure/logger/logger.adapter.js';
 import MongooseWebhookEventRepository from '#infrastructure/repositories/MongooseWebhookEventRepository.js';
@@ -89,6 +90,11 @@ export function buildProcessHubspotCreateQuotationUseCase() {
     salesDocumentConfigRepository: new S4SalesDocumentConfigRepository(),
     warehouseStockConfigRepository: new WarehouseStockConfigRepository(),
     notifyCreditLimitNotice: buildNotifyCreditLimitNotice({
+      hubspotClient,
+      getWebhookFailureNotificationConfig,
+      logger,
+    }),
+    notifyPriceFloorNotice: buildNotifyPriceFloorNotice({
       hubspotClient,
       getWebhookFailureNotificationConfig,
       logger,

@@ -1,3 +1,4 @@
+import { normalizeMaxDiscountPercent } from '#domain/prices/s4-price-floor-notice.service.js';
 import { toNonEmptyString } from '#shared/utils/string.utils.js';
 
 export const S4_SALES_DOCUMENT_CONFIG_KEY = 's4SalesDocument';
@@ -313,6 +314,35 @@ function normalizeCreditLimitNotice(raw) {
   };
 }
 
+// Opt-in price floor notice: only a literal `enabled: true` turns it on. The percentages are
+// configuration, never code. A percentage must be a finite number from 0 to 100; an invalid one is
+// treated as not configured (a per-organization entry that is invalid is dropped, so that
+// organization falls back to the general percentage). Organization keys are upper-cased, like the
+// other per-organization tables. With the option on and no usable percentage the use case checks
+// nothing and logs a warning.
+function normalizePriceFloorNotice(raw) {
+  if (raw?.enabled !== true) {
+    return undefined;
+  }
+
+  const byOrganization = {};
+
+  for (const [organization, percent] of Object.entries(toPlainObject(raw.maxDiscountPercentBySalesOrganization))) {
+    const key = organization.trim().toUpperCase();
+    const value = normalizeMaxDiscountPercent(percent);
+
+    if (key && value !== null) {
+      byOrganization[key] = value;
+    }
+  }
+
+  return {
+    enabled: true,
+    maxDiscountPercent: normalizeMaxDiscountPercent(raw.maxDiscountPercent),
+    maxDiscountPercentBySalesOrganization: byOrganization,
+  };
+}
+
 function omitUndefined(value) {
   return Object.fromEntries(Object.entries(value).filter(([, entry]) => entry !== undefined));
 }
@@ -387,6 +417,7 @@ export class S4SalesDocumentConfigRepository {
           quantityUnit: normalizeUnitOption(raw.quantityUnit),
           deleteQuotation: normalizeDeleteQuotation(raw.deleteQuotation),
           creditLimitNotice: normalizeCreditLimitNotice(raw.creditLimitNotice),
+          priceFloorNotice: normalizePriceFloorNotice(raw.priceFloorNotice),
         }),
       };
     } catch (error) {
