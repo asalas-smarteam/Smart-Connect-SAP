@@ -299,6 +299,20 @@ function normalizeDeleteQuotation(raw) {
   return raw?.enabled === true ? { enabled: true } : undefined;
 }
 
+// Opt-in credit limit notice: only a literal `enabled: true` turns it on. The credit segment is
+// configuration, never code; without it the option stays on but the use case does not check
+// anything and logs a warning (same stance as `creditTermsCheck.cashTerms`).
+function normalizeCreditLimitNotice(raw) {
+  if (raw?.enabled !== true) {
+    return undefined;
+  }
+
+  return {
+    enabled: true,
+    creditSegment: typeof raw.creditSegment === 'string' ? toNonEmptyString(raw.creditSegment) : null,
+  };
+}
+
 function omitUndefined(value) {
   return Object.fromEntries(Object.entries(value).filter(([, entry]) => entry !== undefined));
 }
@@ -372,6 +386,7 @@ export class S4SalesDocumentConfigRepository {
           priceUnit: normalizeUnitOption(raw.priceUnit),
           quantityUnit: normalizeUnitOption(raw.quantityUnit),
           deleteQuotation: normalizeDeleteQuotation(raw.deleteQuotation),
+          creditLimitNotice: normalizeCreditLimitNotice(raw.creditLimitNotice),
         }),
       };
     } catch (error) {

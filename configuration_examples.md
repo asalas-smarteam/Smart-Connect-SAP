@@ -303,6 +303,24 @@ Example (invented values):
     "deleteQuotation": { "enabled": true }
 }}
 
+Opción `creditLimitNotice` (aviso de crédito al crear una cotización): opcional y **apagada por defecto**; solo `"enabled": true` la enciende. Solo aplica a SAP S/4HANA (Business One no cambia). Con la opción apagada o ausente no se hace ninguna llamada extra a SAP ni se escribe nada en el negocio.
+- `creditSegment`: segmento de crédito de SAP contra el que se compara (por ejemplo `"ZGMQ000"`). Es configuración, nunca va en el código. Con la opción encendida y sin segmento no se revisa nada y se registra un aviso.
+- Qué hace: después de crear la cotización **y** de guardar su enlace, compara el monto con el crédito DISPONIBLE del cliente (`CreditLimitAmount - StaticCreditExposureAmount - DynamicCreditExposureAmount`, de `CreditExposure`). Si el monto es mayor que 0 y **mayor** que lo disponible, deja UNA nota de aviso en el negocio. Nunca bloquea: la cotización se crea igual. Igual al disponible no avisa; un límite de 0 sí avisa. Un cliente sin cuenta de crédito en ese segmento no recibe nota. Se compara en centavos. No se considera si la cuenta está bloqueada.
+- Moneda: los importes de crédito vienen en la moneda del segmento. Si la cotización está en otra moneda se convierte con la última tasa de tipo `M` de SAP (`C_CrcyExchangeRateTrend`), y la nota muestra la tasa y su fecha. Sin tasa válida (no hay fila, o no es un número mayor que 0) no se calcula, no hay nota y queda en el log y en la auditoría. La dirección de la tasa (`monto en moneda del segmento = monto / tasa`) solo está verificada para DOP, GTQ y CRC hacia USD.
+- **Monto sin impuestos:** se compara `TotalNetAmount` de la cotización, el valor NETO de SAP (antes de impuestos). Solo se verificó en una cotización sin impuestos; con IVA el total real es mayor que lo comparado. La nota dice "sin impuestos". No se intenta sumar el impuesto.
+- Llamadas extra a SAP por cotización: 1 lectura de `CreditExposure`; +1 de tasa de cambio si la moneda del documento difiere de la del segmento; +1 lectura de la cotización (`$select=TotalNetAmount,TransactionCurrency,TotalCreditCheckStatus`) solo si la respuesta de la creación no trae el monto o la moneda (no verificado que la traiga). Un cliente sin cuenta de crédito cuesta solo la primera.
+- La nota sigue las reglas de `requireMessageHS` (apagado: no se escribe). Una sola por cotización: un reintento del evento encuentra el enlace ya guardado y no repite nada. Si algo falla (lectura de SAP, tasa, nota) la cotización queda válida, el evento no se reintenta ni se marca fallido, y el fallo queda en el log y en `sapAudit.responseSap.creditLimitNotice` (`outcome`, importes, y `totalCreditCheckStatus` con su origen, para saber si SAP hace su propia revisión de crédito).
+- No aplica a la edición (`updateQuotation`).
+
+Example (invented values):
+
+{ "key": "s4SalesDocument", "value": {
+    "quotationType": "ZQ01",
+    "salesOrganization": "1000",
+    "distributionChannel": "10",
+    "creditLimitNotice": { "enabled": true, "creditSegment": "ZGMQ000" }
+}}
+
 Detalle: s4BusinessPartnerCreation
 Controla cómo se arma el payload de creación del cliente (BusinessPartner, Customer) en SAP S/4HANA cuando el cliente no existe en el sistema. Los códigos de grupo, rol, sociedad, grupo de cuentas y lista de precios los define el equipo funcional de SAP del cliente, no la integración. Solo aplica a SAP S/4HANA.
 

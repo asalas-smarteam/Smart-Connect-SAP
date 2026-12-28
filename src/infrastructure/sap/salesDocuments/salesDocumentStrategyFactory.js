@@ -17,6 +17,7 @@ import { S4PriceListClient } from '../S4PriceListClient.js';
 import TenantLineItemPriceConfigRepository from '#infrastructure/repositories/TenantLineItemPriceConfigRepository.js';
 import { wrapS4TransportWithRecorder } from './recordedS4Transport.js';
 import { S4DocumentBusinessPartnerResolver } from '../customers/S4DocumentBusinessPartnerResolver.js';
+import { S4CreditExposureReader } from '../customers/S4CreditExposureReader.js';
 import { B1DocumentBusinessPartnerResolver } from '#application/use-cases/businessPartner/B1DocumentBusinessPartnerResolver.js';
 
 // Los builders son funciones puras; el puerto pide un objeto con el método, así que se
@@ -53,6 +54,9 @@ export function createSalesDocumentStrategy({ sapFlavor, sapConfig, sapCallRecor
       salesDocumentAdapter: assertPort(new S4SalesDocumentAdapter({ transport }), SapSalesDocumentPort),
       // Only read when a unit option (s4SalesDocument.priceUnit / quantityUnit) is on. It shares the
       // recorded transport, so its reads show up in the SAP call audit.
+      // Only used when s4SalesDocument.creditLimitNotice is on (read-only lookups on the same
+      // recorded transport).
+      creditExposureReader: new S4CreditExposureReader({ transport }),
       quotationUnitResolver: new S4QuotationUnitResolver({
         priceListClient: new S4PriceListClient({ transport }),
         priceListConfigRepository: deps.priceListConfigRepository ?? new TenantLineItemPriceConfigRepository(),
