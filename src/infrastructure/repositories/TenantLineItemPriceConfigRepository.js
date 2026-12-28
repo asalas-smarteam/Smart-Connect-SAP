@@ -206,6 +206,9 @@ export class TenantLineItemPriceConfigRepository {
       ...(normalizeCurrencyConversion(value.currencyConversion)
         ? { currencyConversion: normalizeCurrencyConversion(value.currencyConversion) }
         : {}),
+      // Opt-in: only an explicit `quantityScales.enabled: true` prices a line by its quantity tier.
+      // Absent when off, so the config keeps its shape.
+      ...(value.quantityScales?.enabled === true ? { quantityScales: { enabled: true } } : {}),
       conditionType: toNonEmptyString(value.conditionType)?.toUpperCase() ?? 'ZPR0',
       defaultPriceListType,
       defaultPriceListBySalesArea: normalizeDefaultPriceListBySalesArea(

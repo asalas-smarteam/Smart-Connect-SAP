@@ -34,6 +34,7 @@ import {
   convertPriceViaPivot,
   listRequiredRateCurrencies,
 } from '#domain/currency/price-currency-conversion.service.js';
+import { SCALE_REASONS, applyQuantityScale } from '#domain/prices/s4-price-scale.service.js';
 import { normalizeNumber, toNonEmptyString } from '#shared/utils/string.utils.js';
 
 // Valor que se escribe en `priceListProperty` cuando el precio NO salió de una lista de precios
@@ -287,6 +288,99 @@ export class SyncS4LineItemPricesByPriceList {
     }
 
     return converted;
+  }
+
+  // `s4PriceList.quantityScales`: the tiers of a condition record, read at most once per record and
+  // event (`scales.cache`), whatever the number of lines. NUNCA lanza: a failed read is cached as
+  // such and the caller keeps the record's own price.
+  async readQuantityScale({
+    scales, priceListClient, conditionRecord, callRecorder, tenantKey, dealId,
+  }) {
+    if (scales.cache.has(conditionRecord)) {
+      return scales.cache.get(conditionRecord);
+    }
+
+    let outcome;
+
+    try {
+      if (typeof priceListClient?.fetchScale !== 'function') {
+        throw new Error('the price list client cannot read quantity scales');
+      }
+
+      const scale = await callRecorder.record(
+        {
+          target: 'sap',
+          method: 'GET',
+          path: '/API_SLSPRICINGCONDITIONRECORD_SRV/A_SlsPrcgCndnRecordScale',
+          params: { conditionRecord },
+        },
+        () => priceListClient.fetchScale({ conditionRecord })
+      );
+
+      outcome = scale ? { scale } : { reason: SCALE_REASONS.RECORD_NOT_FOUND };
+    } catch (error) {
+      this.logger.warn?.({
+        msg: 'S4 line item prices: the quantity scale could not be read; the record price is kept',
+        tenantKey,
+        dealId,
+        conditionRecord,
+        reason: SCALE_REASONS.READ_FAILED,
+        error: error.message,
+      });
+      outcome = { reason: SCALE_REASONS.READ_FAILED, logged: true };
+    }
+
+    scales.cache.set(conditionRecord, outcome);
+
+    return outcome;
+  }
+
+  // `s4PriceList.quantityScales`: swaps the price of the record that was ALREADY selected for the
+  // tier of the line quantity. Any fallback returns the same `resolved` and a reason code (logged);
+  // the tier is applied BEFORE the currency conversion. Returns { resolved, quantityScale }.
+  async applyQuantityScaleToLine({
+    scales, resolved, candidates, quantity, priceListClient, callRecorder, tenantKey, dealId, lineItemId, itemCode,
+  }) {
+    const conditionRecord = resolved?.conditionRecord;
+
+    if (!conditionRecord) {
+      return { resolved, quantityScale: null };
+    }
+
+    const outcome = await this.readQuantityScale({
+      scales, priceListClient, conditionRecord, callRecorder, tenantKey, dealId,
+    });
+    const candidate = (Array.isArray(candidates) ? candidates : [])
+      .find((entry) => entry?.conditionRecord === conditionRecord);
+    const applied = outcome.scale
+      ? applyQuantityScale({ resolved, candidate, scale: outcome.scale, quantity })
+      : { resolved, reason: outcome.reason, tier: null };
+    const context = {
+      tenantKey, dealId, lineItemId, itemCode, conditionRecord, quantity, reason: applied.reason,
+    };
+
+    if (applied.reason === SCALE_REASONS.APPLIED) {
+      this.logger.info?.({
+        msg: 'S4 line item prices: priced by quantity scale tier', ...context, ...applied.tier,
+      });
+    } else if (applied.reason === SCALE_REASONS.NO_SCALE) {
+      this.logger.debug?.({ msg: 'S4 line item prices: the record has no quantity scale', ...context });
+    } else if (applied.reason === SCALE_REASONS.BELOW_FIRST_TIER) {
+      this.logger.info?.({
+        msg: 'S4 line item prices: quantity is below the first scale tier; the record price is kept',
+        ...context,
+      });
+    } else if (!outcome.logged) {
+      this.logger.warn?.({
+        msg: 'S4 line item prices: the quantity scale is not usable; the record price is kept',
+        ...context,
+      });
+    }
+
+    return {
+      resolved: applied.resolved,
+      quantityScale: { applied: applied.reason === SCALE_REASONS.APPLIED, reason: applied.reason, ...applied.tier },
+    };
   }
 
   // Stock de la bodega (ubicación de almacén) que el asesor eligió en cada línea, en UNA propiedad
@@ -1202,6 +1296,9 @@ export class SyncS4LineItemPricesByPriceList {
         sellerNotes = true;
       }
 
+      // `s4PriceList.quantityScales` (opt-in): null when off, so nothing below reads a scale.
+      const scales = config.quantityScales?.enabled === true ? { cache: new Map() } : null;
+
       // La tarifa de SAP NO se convierte de moneda (salvo con `currencyConversion` encendida, y sólo
       // con la tasa de SAP), y toda esa decisión se apoya en que la
       // moneda quede registrada en alguna parte. `Currency` del line item enriquecido no lo lee
@@ -1363,6 +1460,37 @@ export class SyncS4LineItemPricesByPriceList {
           customerPrice: config.customerPrice === true,
         });
 
+        // Off (default): 0, negative or missing become 1, as always. On: the seller's value is kept
+        // and the HubSpot client does not write the quantity (`keepQuantity`); a 0 then reaches the
+        // quotation builder, which rejects it. The deal total never counts a negative quantity.
+        const sellerQuantity = preserveQuantity ? readSellerQuantity(lineItem?.quantity) : null;
+        const quantity = preserveQuantity ? (sellerQuantity ?? 1) : normalizeQuantity(lineItem?.quantity);
+        const totalQuantity = preserveQuantity ? Math.max(quantity, 0) : quantity;
+
+        // `quantityScales` (opt-in, null when off: no SAP read at all). The tier of the line
+        // quantity replaces the price of the record already selected; the conversion below then
+        // works on the tier price.
+        let quantityScale = null;
+
+        if (scales && resolved) {
+          // eslint-disable-next-line no-await-in-loop
+          const scaled = await this.applyQuantityScaleToLine({
+            scales,
+            resolved,
+            candidates: candidatesByMaterial.get(itemCode),
+            quantity,
+            priceListClient,
+            callRecorder,
+            tenantKey,
+            dealId,
+            lineItemId: id,
+            itemCode,
+          });
+
+          resolved = scaled.resolved;
+          quantityScale = scaled.quantityScale;
+        }
+
         // Con `currencyConversion` encendida, la tarifa en otra moneda se convierte a la del negocio
         // con la tasa de SAP; si no hay tasa usable la línea sigue el camino de siempre (se saltea).
         let conversion = null;
@@ -1448,12 +1576,6 @@ export class SyncS4LineItemPricesByPriceList {
           continue;
         }
 
-        // Off (default): 0, negative or missing become 1, as always. On: the seller's value is kept
-        // and the HubSpot client does not write the quantity (`keepQuantity`); a 0 then reaches the
-        // quotation builder, which rejects it. The deal total never counts a negative quantity.
-        const sellerQuantity = preserveQuantity ? readSellerQuantity(lineItem?.quantity) : null;
-        const quantity = preserveQuantity ? (sellerQuantity ?? 1) : normalizeQuantity(lineItem?.quantity);
-        const totalQuantity = preserveQuantity ? Math.max(quantity, 0) : quantity;
         const sapPrice = roundCurrency(resolved.price);
         const manualPrice = manualPrices.byLineItemId.get(id) ?? null;
         const price = manualPrice ?? sapPrice;
@@ -1469,6 +1591,7 @@ export class SyncS4LineItemPricesByPriceList {
           // encendida (tasa de SAP, nunca una propia): entonces es la del negocio.
           Currency: resolved.currency,
           ...(conversion ? { currencyConversion: { ...conversion, convertedPrice: sapPrice } } : {}),
+          ...(quantityScale ? { quantityScale } : {}),
           lineTotal: roundCurrency(totalQuantity * price),
           priceListType: resolved.priceListType,
           priceSource: resolved.source,
