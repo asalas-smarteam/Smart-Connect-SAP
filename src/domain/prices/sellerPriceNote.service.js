@@ -12,6 +12,7 @@ import {
   describeSkipReason,
   isRetryableFailure,
 } from '#domain/prices/price-note-reasons.service.js';
+import { formatAmount, formatMultiplier } from '#domain/currency/price-currency-conversion.service.js';
 
 // The price note a seller reads, for tenants that turned `s4PriceList.sellerNotes` on. Same facts as
 // `buildLineItemPriceNoteBody` (which stays untouched and is what every other tenant gets), with
@@ -29,6 +30,7 @@ export const SELLER_NOTE_KINDS = Object.freeze({
   failure: 'failure',
   newCustomer: 'newCustomer',
   partial: 'partial',
+  converted: 'converted',
 });
 
 function groupSkippedLineItems(skippedLineItems) {
@@ -74,6 +76,66 @@ function buildGroupedSkippedList(groups) {
   return `<p>Estas líneas quedaron sin precio:</p><ul>${groups.map(renderGroup).join('')}</ul>`;
 }
 
+// Lines whose price was converted to the deal currency (`s4PriceList.currencyConversion`), grouped
+// by currency pair and rate: every group states its rate and date once, then lists its lines.
+function groupConvertedLineItems(convertedLineItems) {
+  const groups = new Map();
+
+  for (const item of convertedLineItems) {
+    const key = [item.fromCurrency, item.toCurrency, item.multiplier, item.rateDate ?? ''].join('|');
+    const group = groups.get(key) ?? {
+      fromCurrency: item.fromCurrency,
+      toCurrency: item.toCurrency,
+      multiplier: item.multiplier,
+      rateDate: item.rateDate ?? null,
+      lines: [],
+    };
+
+    group.lines.push(item);
+    groups.set(key, group);
+  }
+
+  return [...groups.values()];
+}
+
+function renderConvertedGroup(group) {
+  const plural = group.lines.length > 1;
+  const since = group.rateDate ? `, vigente al ${escapeHtml(group.rateDate)}` : '';
+  const intro = plural
+    ? `Los precios de SAP de estos productos están en ${group.fromCurrency} y el negocio está en`
+      + ` ${group.toCurrency}, así que se convirtieron`
+    : `El precio de SAP de este producto está en ${group.fromCurrency} y el negocio está en`
+      + ` ${group.toCurrency}, así que se convirtió`;
+  const listed = group.lines.slice(0, MAX_LISTED_CODES).map((line) => `<li><strong>${escapeHtml(line.itemCode)}</strong>:`
+    + ` precio unitario original ${group.fromCurrency} ${formatAmount(line.originalPrice)},`
+    + ` convertido ${group.toCurrency} ${formatAmount(line.convertedPrice)}</li>`);
+  const extra = group.lines.length - listed.length;
+
+  if (extra > 0) {
+    listed.push(`<li>${extra} más</li>`);
+  }
+
+  return `<p>${intro} con la tasa de cambio de SAP: 1 ${group.fromCurrency} = `
+    + `${formatMultiplier(group.multiplier)} ${group.toCurrency}${since}.</p>`
+    + `<ul>${listed.join('')}</ul>`;
+}
+
+function buildConvertedSection(groups) {
+  return groups.map(renderConvertedGroup).join('');
+}
+
+function describeConvertedForSignature(groups) {
+  return groups.map((group) => [
+    group.fromCurrency,
+    group.toCurrency,
+    group.multiplier,
+    group.rateDate ?? '',
+    group.lines
+      .map((line) => [line.itemCode, line.originalPrice, line.convertedPrice])
+      .sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
+  ]);
+}
+
 function describeAreaForSignature(salesArea) {
   return salesArea
     ? [salesArea.salesOrganization, salesArea.distributionChannel, salesArea.division]
@@ -111,11 +173,13 @@ export function buildSellerPriceNote({
   newCustomer = false,
   manualPriceCount = 0,
   stockUnavailableLine = null,
+  convertedLineItems = [],
 } = {}) {
   const skipped = Array.isArray(skippedLineItems) ? skippedLineItems : [];
   const fatal = toNonEmptyString(fatalErrorMessage);
+  const convertedGroups = groupConvertedLineItems(Array.isArray(convertedLineItems) ? convertedLineItems : []);
 
-  if (!fatal && skipped.length === 0 && !newCustomer) {
+  if (!fatal && skipped.length === 0 && !newCustomer && convertedGroups.length === 0) {
     return null;
   }
 
@@ -128,6 +192,8 @@ export function buildSellerPriceNote({
     toNonEmptyString(priceListType) ?? '',
     newCustomer ? 1 : 0,
   ];
+  // Only present when something was converted, so the signature of every other note is unchanged.
+  const convertedFacts = convertedGroups.length > 0 ? [describeConvertedForSignature(convertedGroups)] : [];
   const sign = (kind, ...facts) => JSON.stringify([kind, ...common, ...facts]);
 
   if (reasonCode === 'salesAreaMissing') {
@@ -185,27 +251,41 @@ export function buildSellerPriceNote({
     };
   }
 
+  const convertedSection = buildConvertedSection(convertedGroups);
+
+  if (skipped.length === 0 && !newCustomer) {
+    return {
+      kind: SELLER_NOTE_KINDS.converted,
+      signature: sign(SELLER_NOTE_KINDS.converted, ...convertedFacts),
+      body: '<p><strong>Precios de SAP: convertidos a la moneda del negocio</strong></p>'
+        + context
+        + convertedSection,
+    };
+  }
+
   if (skipped.length === 0) {
     return {
       kind: SELLER_NOTE_KINDS.newCustomer,
-      signature: sign(SELLER_NOTE_KINDS.newCustomer, toNonEmptyString(fallbackPriceListType) ?? ''),
+      signature: sign(SELLER_NOTE_KINDS.newCustomer, toNonEmptyString(fallbackPriceListType) ?? '', ...convertedFacts),
       body: `<p><strong>Precios de SAP: cliente nuevo, lista ${
         toNonEmptyString(fallbackPriceListType) ? 'elegida en la empresa' : 'por defecto'
       }</strong></p>`
         + context
-        + newCustomerLine,
+        + newCustomerLine
+        + convertedSection,
     };
   }
 
   return {
     kind: SELLER_NOTE_KINDS.partial,
-    signature: sign(SELLER_NOTE_KINDS.partial, updatedCount, skippedSignature),
+    signature: sign(SELLER_NOTE_KINDS.partial, updatedCount, skippedSignature, ...convertedFacts),
     body: '<p><strong>Precios de SAP: actualización parcial</strong></p>'
       + context
       + `<p>${updatedCount} de ${updatedCount + skipped.length} líneas se actualizaron con el`
       + ' precio de SAP.</p>'
       + newCustomerLine
-      + buildGroupedSkippedList(groups),
+      + buildGroupedSkippedList(groups)
+      + convertedSection,
   };
 }
 

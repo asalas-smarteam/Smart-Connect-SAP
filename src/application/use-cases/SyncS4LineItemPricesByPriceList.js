@@ -28,6 +28,12 @@ import {
   resolvePlantsForSalesOrganization,
 } from '#domain/warehouses/selected-warehouse-stock.service.js';
 import { parseSelectedWarehouseValue } from '#domain/warehouses/selected-warehouse-value.service.js';
+import { parseExchangeRate } from '#domain/currency/exchange-rate.service.js';
+import {
+  RATE_PIVOT_CURRENCY,
+  convertPriceViaPivot,
+  listRequiredRateCurrencies,
+} from '#domain/currency/price-currency-conversion.service.js';
 import { normalizeNumber, toNonEmptyString } from '#shared/utils/string.utils.js';
 
 // Valor que se escribe en `priceListProperty` cuando el precio NO salió de una lista de precios
@@ -163,6 +169,10 @@ export class SyncS4LineItemPricesByPriceList {
     // Optional, only used with `stockNotices` on: `readLast({ tenantModels, dealId })` -> the notice
     // the previous event of the deal recorded, or null. Without it the notice is written every time.
     stockNoticeHistory = null,
+    // Optional, only used with `s4PriceList.currencyConversion` on: `({ sapConfig }) => reader` with
+    // `readExchangeRate({ sourceCurrency, targetCurrency })` -> the latest SAP rate row or null.
+    // Without it a price in another currency is skipped, as when the option is off.
+    createExchangeRateReader = null,
     logger = { warn: () => {} },
   }) {
     // Sin default: la fecha decide qué condiciones de SAP están vigentes, y un default silencioso
@@ -195,7 +205,88 @@ export class SyncS4LineItemPricesByPriceList {
     this.selectedWarehouseStockResolver = selectedWarehouseStockResolver;
     this.selectedWarehouseBatchResolver = selectedWarehouseBatchResolver;
     this.stockNoticeHistory = stockNoticeHistory;
+    this.createExchangeRateReader = createExchangeRateReader;
     this.logger = logger;
+  }
+
+  // Latest SAP rate of `currency` against the pivot currency (units of `currency` per 1 USD), read
+  // once per event. NUNCA lanza: a failed read, an empty answer or an unusable rate is a null, and
+  // the caller then behaves as if the option did not exist (no price, existing note).
+  async readPivotRate({ fx, currency, callRecorder, sapConfig, tenantKey, dealId }) {
+    if (fx.rates.has(currency)) {
+      return fx.rates.get(currency);
+    }
+
+    let parsed = null;
+
+    try {
+      if (typeof this.createExchangeRateReader !== 'function') {
+        throw new Error('the exchange rate reader is not configured');
+      }
+
+      fx.reader ??= this.createExchangeRateReader({ sapConfig });
+
+      const row = await callRecorder.record(
+        {
+          target: 'sap',
+          method: 'GET',
+          path: '/FAC_CURRENCY_EXCHANGE_RATE_SRV/C_CrcyExchangeRateTrend',
+          params: { sourceCurrency: currency, targetCurrency: RATE_PIVOT_CURRENCY, exchangeRateType: 'M' },
+        },
+        () => fx.reader.readExchangeRate({ sourceCurrency: currency, targetCurrency: RATE_PIVOT_CURRENCY })
+      );
+
+      parsed = parseExchangeRate(row);
+    } catch (error) {
+      this.logger.warn?.({
+        msg: 'S4 line item prices: the exchange rate could not be read; the price is not converted',
+        tenantKey,
+        dealId,
+        currency,
+        error: error.message,
+      });
+    }
+
+    fx.rates.set(currency, parsed);
+
+    return parsed;
+  }
+
+  // `s4PriceList.currencyConversion`: the SAP price in `fromCurrency` converted to the deal
+  // currency, or null (no rate, unusable rate, rate older than `maxRateAgeDays`, SAP read failed).
+  async convertToDealCurrency({
+    fx, amount, fromCurrency, toCurrency, callRecorder, sapConfig, tenantKey, dealId,
+  }) {
+    const rates = {};
+
+    for (const currency of listRequiredRateCurrencies(fromCurrency, toCurrency)) {
+      // eslint-disable-next-line no-await-in-loop
+      rates[currency] = await this.readPivotRate({
+        fx, currency, callRecorder, sapConfig, tenantKey, dealId,
+      });
+    }
+
+    const converted = convertPriceViaPivot({
+      amount,
+      fromCurrency,
+      toCurrency,
+      rates,
+      now: this.dateProvider(),
+      maxAgeDays: fx.maxRateAgeDays,
+    });
+
+    if (!converted) {
+      this.logger.warn?.({
+        msg: 'S4 line item prices: no usable exchange rate; the price is not converted',
+        tenantKey,
+        dealId,
+        fromCurrency,
+        toCurrency,
+        maxRateAgeDays: fx.maxRateAgeDays,
+      });
+    }
+
+    return converted;
   }
 
   // Stock de la bodega (ubicación de almacén) que el asesor eligió en cada línea, en UNA propiedad
@@ -1101,7 +1192,18 @@ export class SyncS4LineItemPricesByPriceList {
       skipFinalRedelivery = config.skipFinalRedelivery === true;
       sellerNotes = config.sellerNotes === true;
 
-      // La tarifa de SAP NO se convierte de moneda, y toda esa decisión se apoya en que la
+      // `s4PriceList.currencyConversion` (opt-in): null when off, so nothing below changes. It also
+      // uses the seller price note (same as `sellerNotes`): the conversion note must not repeat, and
+      // that is what the seller note's signature gives.
+      const fx = config.currencyConversion?.enabled === true
+        ? { maxRateAgeDays: config.currencyConversion.maxRateAgeDays ?? null, rates: new Map(), reader: null }
+        : null;
+      if (fx) {
+        sellerNotes = true;
+      }
+
+      // La tarifa de SAP NO se convierte de moneda (salvo con `currencyConversion` encendida, y sólo
+      // con la tasa de SAP), y toda esa decisión se apoya en que la
       // moneda quede registrada en alguna parte. `Currency` del line item enriquecido no lo lee
       // nadie al armar el payload de HubSpot: la única señal en el CRM es `currencyProperty`.
       // Sin esa clave, un negocio en DOP puede recibir un precio en USD sin ningún rastro, así
@@ -1252,7 +1354,7 @@ export class SyncS4LineItemPricesByPriceList {
           candidatesByMaterial.set(itemCode, candidates);
         }
 
-        const resolved = resolveS4PriceForMaterial({
+        let resolved = resolveS4PriceForMaterial({
           candidates: candidatesByMaterial.get(itemCode),
           customer,
           customerPriceListType,
@@ -1260,6 +1362,37 @@ export class SyncS4LineItemPricesByPriceList {
           dealCurrency,
           customerPrice: config.customerPrice === true,
         });
+
+        // Con `currencyConversion` encendida, la tarifa en otra moneda se convierte a la del negocio
+        // con la tasa de SAP; si no hay tasa usable la línea sigue el camino de siempre (se saltea).
+        let conversion = null;
+
+        if (fx && resolved?.currencyMismatch) {
+          // eslint-disable-next-line no-await-in-loop
+          const converted = await this.convertToDealCurrency({
+            fx,
+            amount: resolved.price,
+            fromCurrency: resolved.currency,
+            toCurrency: dealCurrency,
+            callRecorder,
+            sapConfig,
+            tenantKey,
+            dealId,
+          });
+
+          if (converted) {
+            conversion = {
+              fromCurrency: converted.fromCurrency,
+              toCurrency: converted.toCurrency,
+              originalPrice: roundCurrency(resolved.price),
+              multiplier: converted.multiplier,
+              rateDate: converted.rateDate,
+            };
+            resolved = {
+              ...resolved, price: converted.price, currency: dealCurrency, currencyMismatch: false,
+            };
+          }
+        }
 
         // El campo `price` del line item NO lleva moneda propia: hereda la del negocio. Escribir
         // ahí una tarifa en otra moneda es un precio silenciosamente equivocado, no un redondeo
@@ -1332,9 +1465,10 @@ export class SyncS4LineItemPricesByPriceList {
           ...(preserveQuantity ? { keepQuantity: true } : {}),
           Price: price,
           ...(manualPrice === null ? {} : { keepPrice: true, sapPrice }),
-          // La moneda es la de la condición en SAP y NO se convierte: no hay API de tipos de
-          // cambio activada, y un tipo de cambio propio genera diferencias contra la factura.
+          // La moneda es la de la condición en SAP. Sólo se convierte con `currencyConversion`
+          // encendida (tasa de SAP, nunca una propia): entonces es la del negocio.
           Currency: resolved.currency,
+          ...(conversion ? { currencyConversion: { ...conversion, convertedPrice: sapPrice } } : {}),
           lineTotal: roundCurrency(totalQuantity * price),
           priceListType: resolved.priceListType,
           priceSource: resolved.source,
@@ -1478,6 +1612,10 @@ export class SyncS4LineItemPricesByPriceList {
           ...noteContext,
           updatedCount: enrichedLineItems.length,
           skippedLineItems,
+          // A line with a price the seller typed keeps it, so nothing was converted there.
+          convertedLineItems: enrichedLineItems
+            .filter((lineItem) => lineItem.currencyConversion && lineItem.keepPrice !== true)
+            .map((lineItem) => ({ itemCode: lineItem.itemCode, ...lineItem.currencyConversion })),
         },
         tenantModels,
         tenantKey,
