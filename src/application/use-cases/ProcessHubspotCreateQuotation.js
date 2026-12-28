@@ -33,6 +33,14 @@ import { assertS4SalesPerson } from '#domain/orders/s4-salesperson.service.js';
 import { SAP_FLAVORS, normalizeSapFlavor } from '#domain/sap/sap-flavor.constants.js';
 import { toNonEmptyString } from '#shared/utils/string.utils.js';
 import { resolveS4QuotationUnitContext } from './s4QuotationUnits.js';
+import {
+  buildCreditLimitNoticeBody,
+  centsToDecimalString,
+  evaluateCreditLimit,
+  parseExchangeRate,
+  readCreditExposureFigures,
+  toCents,
+} from '#domain/business-partners/s4-credit-limit-notice.service.js';
 
 // Dead in production since composition always passes an explicit factory (see
 // webhook-processing.composition.js). Kept only as a defensive default for direct
@@ -132,6 +140,182 @@ function sentItemNumber(item) {
   return Number.isFinite(number) ? number : null;
 }
 
+// What the create response (or, failing that, the one quotation read) says about SAP's own credit
+// check on the quotation. Undefined when the entity does not carry the field at all.
+function readCreditCheckStatus(entity) {
+  return entity && typeof entity === 'object' && Object.hasOwn(entity, 'TotalCreditCheckStatus')
+    ? (entity.TotalCreditCheckStatus ?? null)
+    : undefined;
+}
+
+function readQuotationTotals(entity) {
+  return {
+    amountCents: toCents(entity?.TotalNetAmount),
+    currency: toNonEmptyString(entity?.TransactionCurrency)?.toUpperCase() ?? null,
+  };
+}
+
+// Credit limit notice (opt-in `s4SalesDocument.creditLimitNotice`, S/4 only). Runs after the
+// quotation is created AND its SapDocumentLink is saved. It NEVER throws and never blocks: any
+// failure (SAP read, exchange rate, note) is logged and written to
+// `auditTrail.response_SAP.creditLimitNotice`, and the quotation stays valid.
+//
+// Compared amount: the create response's TotalNetAmount, SAP's NET value (before tax); verified
+// only on a zero-tax quotation. If the response lacks the amount or the currency, ONE read of the
+// quotation is made, and only for customers that do have a credit account.
+async function runCreditLimitNotice({
+  settings,
+  reader,
+  notify,
+  quotationResponse,
+  cardCode,
+  dealId,
+  token,
+  tenantModels,
+  tenantKey,
+  auditTrail,
+  logger,
+}) {
+  const createStatus = readCreditCheckStatus(quotationResponse);
+  // Recorded always, so the team can see whether SAP runs its own credit check on quotations.
+  const audit = {
+    outcome: null,
+    noteWritten: false,
+    totalCreditCheckStatus: createStatus ?? null,
+    totalCreditCheckStatusSource: createStatus === undefined ? 'not_in_create_response' : 'create_response',
+  };
+  let stage = 'exposure';
+
+  auditTrail.response_SAP.creditLimitNotice = audit;
+
+  try {
+    if (!settings.creditSegment) {
+      audit.outcome = 'skipped_no_segment';
+      logger.warn?.({
+        msg: 'S/4 credit limit notice not applied: creditLimitNotice.creditSegment is missing',
+        dealId,
+      });
+      return;
+    }
+
+    if (!reader || typeof notify !== 'function') {
+      audit.outcome = 'skipped_not_wired';
+      logger.warn?.({ msg: 'S/4 credit limit notice not applied: reader or notifier is not wired', dealId });
+      return;
+    }
+
+    const exposureRows = await reader.readCreditExposure({ cardCode, creditSegment: settings.creditSegment });
+    const figures = readCreditExposureFigures(exposureRows);
+
+    if (figures.outcome !== 'ok') {
+      audit.outcome = figures.outcome;
+      if (figures.rows) {
+        audit.rows = figures.rows;
+      }
+      if (figures.outcome !== 'no_credit_account') {
+        logger.warn?.({ msg: `S/4 credit limit notice not applied: ${figures.outcome}`, dealId, cardCode });
+      }
+      return;
+    }
+
+    let { amountCents, currency } = readQuotationTotals(quotationResponse);
+
+    if (amountCents === null || currency === null) {
+      stage = 'quotation_read';
+      const quotationId = toNonEmptyString(quotationResponse?.DocumentNumber ?? quotationResponse?.DocEntry);
+      const totals = quotationId ? await reader.readQuotationTotals({ quotationId }) : null;
+      const readStatus = readCreditCheckStatus(totals);
+
+      ({ amountCents, currency } = readQuotationTotals(totals));
+      if (createStatus === undefined && readStatus !== undefined) {
+        audit.totalCreditCheckStatus = readStatus;
+        audit.totalCreditCheckStatusSource = 'quotation_read';
+      }
+    }
+
+    if (amountCents === null || currency === null) {
+      audit.outcome = 'amount_unavailable';
+      logger.warn?.({ msg: 'S/4 credit limit notice not applied: the quotation amount or currency is unknown', dealId });
+      return;
+    }
+
+    audit.amount = centsToDecimalString(amountCents);
+    audit.currency = currency;
+    audit.segmentCurrency = figures.currency;
+    audit.limit = centsToDecimalString(figures.limitCents);
+    audit.used = centsToDecimalString(figures.usedCents);
+    audit.available = centsToDecimalString(figures.availableCents);
+
+    let exchangeRate = null;
+    if (currency !== figures.currency) {
+      stage = 'exchange_rate';
+      exchangeRate = parseExchangeRate(await reader.readExchangeRate({
+        sourceCurrency: currency,
+        targetCurrency: figures.currency,
+      }));
+
+      if (!exchangeRate) {
+        audit.outcome = 'exchange_rate_unavailable';
+        logger.warn?.({
+          msg: 'S/4 credit limit notice not applied: no usable exchange rate in SAP',
+          dealId,
+          sourceCurrency: currency,
+          targetCurrency: figures.currency,
+        });
+        return;
+      }
+
+      audit.exchangeRate = exchangeRate.rate;
+      audit.exchangeRateDate = exchangeRate.date;
+    }
+
+    const evaluation = evaluateCreditLimit({ figures, amountCents, currency, rate: exchangeRate?.rate });
+
+    if (evaluation.converted) {
+      audit.amountInSegmentCurrency = centsToDecimalString(evaluation.amountInSegmentCents);
+    }
+
+    if (!evaluation.exceeds) {
+      audit.outcome = 'not_exceeded';
+      return;
+    }
+
+    audit.exceedsBy = centsToDecimalString(evaluation.excessCents);
+    stage = 'note';
+
+    const result = await notify({
+      tenantModels,
+      tenantKey,
+      token,
+      dealId,
+      body: buildCreditLimitNoticeBody({
+        quotationNumber: quotationResponse?.DocumentNumber ?? quotationResponse?.DocEntry ?? null,
+        figures,
+        amountCents,
+        currency,
+        evaluation,
+        exchangeRate,
+      }),
+    });
+
+    audit.noteWritten = result?.written === true;
+    audit.outcome = audit.noteWritten ? 'notified' : 'note_not_written';
+    if (!audit.noteWritten) {
+      audit.noteReason = result?.reason ?? 'unknown';
+    }
+  } catch (error) {
+    audit.outcome = 'failed';
+    audit.stage = stage;
+    audit.error = error?.message ?? String(error);
+    logger.error?.({
+      msg: 'S/4 credit limit notice failed; the quotation is not affected',
+      dealId,
+      stage,
+      error: audit.error,
+    });
+  }
+}
+
 export class ProcessHubspotCreateQuotation {
   constructor({
     runtimeRepository,
@@ -148,9 +332,12 @@ export class ProcessHubspotCreateQuotation {
     buildErrorResponseSnapshot,
     buildWebhookSapAudit,
     createSapCallRecorder = createNoopSapCallRecorder,
+    // Writes the credit limit notice on the deal; only used when the tenant turned it on.
+    notifyCreditLimitNotice = null,
     logger = { warn: () => {} },
   }) {
     this.createSapCallRecorder = createSapCallRecorder;
+    this.notifyCreditLimitNotice = notifyCreditLimitNotice;
     this.runtimeRepository = runtimeRepository;
     this.sapOrderAdapter = sapOrderAdapter;
     this.sapQuotationAdapter = sapQuotationAdapter;
@@ -209,8 +396,13 @@ export class ProcessHubspotCreateQuotation {
       // El trío se arma UNA vez por ejecución: resolver, builder y adapter tienen que hablar
       // el mismo modelo. El quotationAdapter que se le pasa va ya envuelto por el grabador,
       // que es lo que preserva la auditoría que antes daba el wrap suelto de más arriba.
-      const { documentBusinessPartnerResolver, salesDocumentBuilder, salesDocumentAdapter, quotationUnitResolver } =
-        this.salesDocumentStrategyFactory({
+      const {
+        documentBusinessPartnerResolver,
+        salesDocumentBuilder,
+        salesDocumentAdapter,
+        quotationUnitResolver,
+        creditExposureReader,
+      } = this.salesDocumentStrategyFactory({
           sapFlavor: context.sapFlavor,
           sapConfig,
           sapCallRecorder,
@@ -511,6 +703,26 @@ export class ProcessHubspotCreateQuotation {
           lines: linkLines,
         },
       });
+
+      // Opt-in credit limit notice. Placed right after the link is saved and BEFORE the HubSpot
+      // write-back on purpose: from here on a retry of this event finds the link and returns early
+      // (see "Idempotency" above), so the notice runs at most once per quotation, and a failing
+      // write-back can neither repeat it nor lose it. It never throws.
+      if (isS4Flavor && salesDocumentConfig.creditLimitNotice?.enabled === true) {
+        await runCreditLimitNotice({
+          settings: salesDocumentConfig.creditLimitNotice,
+          reader: creditExposureReader,
+          notify: this.notifyCreditLimitNotice,
+          quotationResponse,
+          cardCode,
+          dealId,
+          token: hubspotToken,
+          tenantModels,
+          tenantKey,
+          auditTrail,
+          logger: this.logger,
+        });
+      }
 
       const hubspotFinalResponses = await this.hubspotWebhookAdapter.updateAfterSap({
         tenantModels,
