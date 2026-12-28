@@ -1,4 +1,5 @@
 import { toNonEmptyString } from '#shared/utils/string.utils.js';
+import { parseExchangeRate } from '#domain/currency/exchange-rate.service.js';
 
 // Credit limit notice (opt-in per tenant, see `creditLimitNotice` in the s4SalesDocument config).
 // After a quotation is created, the amount is compared with the customer's AVAILABLE credit and a
@@ -14,8 +15,6 @@ import { toNonEmptyString } from '#shared/utils/string.utils.js';
 // compared here; the note says "sin impuestos" so the seller is never told it includes tax.
 
 const PLAIN_DECIMAL = /^[+-]?\d+(\.\d+)?$/;
-const ODATA_V2_DATE = /^\/Date\((-?\d+)\)\/$/;
-const ISO_DATE_PREFIX = /^(\d{4}-\d{2}-\d{2})/;
 
 // Integer cents from a decimal string or number. The exponent trick ("1.005e2") parses the decimal
 // text exactly instead of multiplying a float. Null for anything that is not a finite number.
@@ -93,30 +92,9 @@ export function readCreditExposureFigures(rows) {
   };
 }
 
-function readEffectiveDate(value) {
-  const text = typeof value === 'string' ? value.trim() : '';
-  const odata = ODATA_V2_DATE.exec(text);
-
-  if (odata) {
-    return new Date(Number(odata[1])).toISOString().slice(0, 10);
-  }
-
-  return ISO_DATE_PREFIX.exec(text)?.[1] ?? null;
-}
-
-// AbsoluteExchangeRate is units of the SOURCE currency per 1 unit of the TARGET currency (verified
-// for DOP, GTQ and CRC to USD only: amount in USD = amount / rate). A rate that is not a finite
-// number above zero is unusable: null, and the caller must not compute anything.
-export function parseExchangeRate(row) {
-  const raw = row?.AbsoluteExchangeRate;
-  const rate = typeof raw === 'string' ? Number(raw.trim()) : raw;
-
-  if (typeof rate !== 'number' || !Number.isFinite(rate) || rate <= 0) {
-    return null;
-  }
-
-  return { rate, date: readEffectiveDate(row?.ExchangeRateEffectiveDate) };
-}
+// The rate parsing moved to the currency domain (shared with the price currency conversion); it is
+// re-exported so the credit notice keeps its public surface.
+export { parseExchangeRate };
 
 // `figures` comes from readCreditExposureFigures (outcome 'ok'). `rate` is required when the
 // document currency differs from the segment currency. Warns only when the amount is positive and
