@@ -124,6 +124,12 @@ export class S4QuotationUnitResolver {
     }
 
     const date = this.now();
+    // The price sync options (`s4PriceList`) that change which price the line was sent with. Off,
+    // the entries and the result keep exactly the shape they had before the options existed.
+    const quantityScales = context.config.quantityScales?.enabled === true;
+    const currencyConversion = context.config.currencyConversion?.enabled === true
+      ? context.config.currencyConversion
+      : null;
 
     for (const material of uniqueMaterials) {
       try {
@@ -143,6 +149,13 @@ export class S4QuotationUnitResolver {
             conditionQuantityUnit: resolved.conditionQuantityUnit,
             source: resolved.source,
           };
+
+          if (quantityScales) {
+            // eslint-disable-next-line no-await-in-loop
+            Object.assign(listPricesByMaterial[material], await this.readScale({
+              conditionRecord: resolved.conditionRecord, material, warnings,
+            }));
+          }
         }
       } catch (error) {
         warnings.push({
@@ -153,7 +166,37 @@ export class S4QuotationUnitResolver {
       }
     }
 
-    return { listPricesByMaterial, warnings };
+    return {
+      listPricesByMaterial,
+      warnings,
+      ...(quantityScales || currencyConversion
+        ? { priceListOptions: { quantityScales, currencyConversion } }
+        : {}),
+    };
+  }
+
+  // Quantity scale of the selected record (only with `s4PriceList.quantityScales`). Never throws: a
+  // failed read is a `scaleReason` (and a warning) and the caller keeps the header price.
+  async readScale({ conditionRecord, material, warnings }) {
+    try {
+      if (typeof this.priceListClient.fetchScale !== 'function') {
+        throw new Error('the price list client cannot read quantity scales');
+      }
+
+      const scale = await this.priceListClient.fetchScale({ conditionRecord });
+
+      return scale
+        ? { conditionRecord, scale }
+        : { conditionRecord, scaleReason: 'scale_record_not_found' };
+    } catch (error) {
+      warnings.push({
+        code: 'scale_read_failed',
+        material,
+        message: `Could not read the quantity scale of material ${material}: ${describeError(error)}`,
+      });
+
+      return { conditionRecord, scaleReason: 'scale_read_failed' };
+    }
   }
 
   // One material: the condition records in force and the one SAP would price with.

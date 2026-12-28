@@ -31,7 +31,7 @@ import { assertS4QuotationValidity } from '#domain/orders/s4-quotation-validity.
 import { assertS4ExportIncoterm } from '#domain/orders/s4-export-incoterm.service.js';
 import { assertS4SalesPerson } from '#domain/orders/s4-salesperson.service.js';
 import { SAP_FLAVORS, normalizeSapFlavor } from '#domain/sap/sap-flavor.constants.js';
-import { toNonEmptyString } from '#shared/utils/string.utils.js';
+import { normalizeNumber, toNonEmptyString } from '#shared/utils/string.utils.js';
 import { resolveS4QuotationUnitContext } from './s4QuotationUnits.js';
 import {
   buildCreditLimitNoticeBody,
@@ -48,6 +48,13 @@ import {
   findPriceFloorViolations,
   resolveMaxDiscountPercent,
 } from '#domain/prices/s4-price-floor-notice.service.js';
+import {
+  LIST_PRICE_SKIP_REASONS,
+  adjustListPriceForLine,
+  collectListPriceRates,
+} from '#domain/prices/s4-price-floor-list-price.service.js';
+import { SCALE_REASONS } from '#domain/prices/s4-price-scale.service.js';
+import { RATE_PIVOT_CURRENCY } from '#domain/currency/price-currency-conversion.service.js';
 
 // Dead in production since composition always passes an explicit factory (see
 // webhook-processing.composition.js). Kept only as a defensive default for direct
@@ -323,6 +330,104 @@ async function runCreditLimitNotice({
   }
 }
 
+// Price floor notice with the price sync options of `s4PriceList` on (`quantityScales`,
+// `currencyConversion`): the list price of each line is adjusted exactly like the sync priced it,
+// tier first and conversion second (the maximum discount is applied afterwards by the floor check).
+// Returns the `adjustListPrice` hook of findPriceFloorViolations, or null when both options are off
+// (then nothing is read and nothing changes). It never throws: a failed rate read or a missing,
+// invalid or stale rate leaves that line out of the comparison, as before the conversion existed.
+async function buildFloorListPriceAdjuster({
+  priceListOptions, listPrices, items, headerCurrency, exchangeRateReader, now, audit, logger, dealId,
+}) {
+  const quantityScales = priceListOptions?.quantityScales === true;
+  const conversionOptions = priceListOptions?.currencyConversion ?? null;
+
+  if (!quantityScales && !conversionOptions) {
+    return null;
+  }
+
+  let conversion = null;
+
+  if (conversionOptions) {
+    const lineCurrencyOf = (item) => toNonEmptyString(item?.to_PricingElement?.[0]?.ConditionCurrency)
+      ?? toNonEmptyString(headerCurrency);
+    const pairs = items
+      .filter((item) => listPrices?.[toNonEmptyString(item?.Material)])
+      .map((item) => [listPrices[toNonEmptyString(item.Material)].currency, lineCurrencyOf(item)]);
+    const readerAvailable = typeof exchangeRateReader?.readExchangeRate === 'function';
+
+    if (!readerAvailable) {
+      logger.warn?.({
+        msg: 'S/4 price floor notice: the exchange rate reader is not wired; lines in another currency are not compared',
+        dealId,
+        reason: LIST_PRICE_SKIP_REASONS.RATE_READER_MISSING,
+      });
+    }
+
+    const rates = readerAvailable
+      ? await collectListPriceRates({
+        pairs,
+        readRate: (args) => exchangeRateReader.readExchangeRate(args),
+        pivotCurrency: RATE_PIVOT_CURRENCY,
+        onError: ({ currency, error }) => logger.warn?.({
+          msg: 'S/4 price floor notice: the exchange rate could not be read; lines in that currency are not compared',
+          dealId,
+          currency,
+          error: error?.message ?? String(error),
+        }),
+      })
+      : {};
+
+    conversion = { rates, now, maxAgeDays: conversionOptions.maxRateAgeDays ?? null };
+  }
+
+  audit.listPriceAdjustments = [];
+
+  return ({ listPrice, item, lineCurrency, material }) => {
+    const quantity = toNonEmptyString(item?.RequestedQuantity) ? normalizeNumber(item.RequestedQuantity, null) : null;
+    const result = adjustListPriceForLine({
+      listPrice, quantity, lineCurrency, quantityScales, conversion,
+    });
+    const entry = { material };
+
+    if (quantityScales) {
+      entry.scaleReason = result.scaleReason;
+
+      const context = { dealId, material, quantity, reason: result.scaleReason };
+
+      if (result.scaleReason === SCALE_REASONS.APPLIED || result.scaleReason === SCALE_REASONS.BELOW_FIRST_TIER) {
+        logger.info?.({ msg: 'S/4 price floor notice: list price by quantity scale', ...context });
+      } else if (result.scaleReason === SCALE_REASONS.NO_SCALE) {
+        logger.debug?.({ msg: 'S/4 price floor notice: the record has no quantity scale', ...context });
+      } else {
+        logger.warn?.({
+          msg: 'S/4 price floor notice: the quantity scale is not usable; the record list price is kept',
+          ...context,
+        });
+      }
+    }
+
+    if (conversion && !result.listPrice) {
+      entry.skipped = LIST_PRICE_SKIP_REASONS.NO_USABLE_RATE;
+      logger.warn?.({
+        msg: 'S/4 price floor notice: no usable exchange rate; the line is not compared',
+        dealId,
+        material,
+        fromCurrency: listPrice?.currency ?? null,
+        toCurrency: lineCurrency,
+        maxRateAgeDays: conversion.maxAgeDays,
+        reason: LIST_PRICE_SKIP_REASONS.NO_USABLE_RATE,
+      });
+    } else if (result.conversion) {
+      entry.conversion = result.conversion;
+    }
+
+    audit.listPriceAdjustments.push(entry);
+
+    return result.listPrice;
+  };
+}
+
 // Price floor notice (opt-in `s4SalesDocument.priceFloorNotice`, S/4 only). Runs after the quotation
 // is created AND its SapDocumentLink is saved, like the credit limit notice, and like it NEVER
 // throws and never blocks: any failure (SAP read, note) is logged and written to
@@ -333,6 +438,8 @@ async function runCreditLimitNotice({
 async function runPriceFloorNotice({
   settings,
   listPriceReader,
+  exchangeRateReader = null,
+  now = () => new Date(),
   notify,
   quotationResponse,
   quotationPayload,
@@ -387,7 +494,7 @@ async function runPriceFloorNotice({
       return;
     }
 
-    const { listPricesByMaterial, warnings } = await listPriceReader.resolveListPrices({
+    const { listPricesByMaterial, warnings, priceListOptions } = await listPriceReader.resolveListPrices({
       tenantModels,
       customer: cardCode,
       salesOrganization: salesArea.salesOrganization,
@@ -402,12 +509,26 @@ async function runPriceFloorNotice({
       logger.warn?.({ msg: 'S/4 price floor notice: some list prices could not be read', dealId, warnings });
     }
 
+    const headerCurrency = quotationPayload?.TransactionCurrency ?? salesArea.currency;
+    const adjustListPrice = await buildFloorListPriceAdjuster({
+      priceListOptions,
+      listPrices: listPricesByMaterial,
+      items,
+      headerCurrency,
+      exchangeRateReader,
+      now: now(),
+      audit,
+      logger,
+      dealId,
+    });
+
     const violations = findPriceFloorViolations({
       items,
       lineItems,
       listPrices: listPricesByMaterial,
       maxDiscountPercent,
-      headerCurrency: quotationPayload?.TransactionCurrency ?? salesArea.currency,
+      headerCurrency,
+      ...(adjustListPrice ? { adjustListPrice } : {}),
     });
 
     audit.listPricesFound = Object.keys(listPricesByMaterial ?? {}).length;
@@ -470,8 +591,11 @@ export class ProcessHubspotCreateQuotation {
     notifyCreditLimitNotice = null,
     // Writes the price floor notice on the deal; only used when the tenant turned it on.
     notifyPriceFloorNotice = null,
+    // Clock for the rate age limit of the price floor notice (only used with the conversion on).
+    dateProvider = () => new Date(),
     logger = { warn: () => {} },
   }) {
+    this.dateProvider = dateProvider;
     this.createSapCallRecorder = createSapCallRecorder;
     this.notifyCreditLimitNotice = notifyCreditLimitNotice;
     this.notifyPriceFloorNotice = notifyPriceFloorNotice;
@@ -539,6 +663,7 @@ export class ProcessHubspotCreateQuotation {
         salesDocumentAdapter,
         quotationUnitResolver,
         creditExposureReader,
+        exchangeRateReader,
       } = this.salesDocumentStrategyFactory({
           sapFlavor: context.sapFlavor,
           sapConfig,
@@ -867,6 +992,8 @@ export class ProcessHubspotCreateQuotation {
         await runPriceFloorNotice({
           settings: salesDocumentConfig.priceFloorNotice,
           listPriceReader: quotationUnitResolver,
+          exchangeRateReader,
+          now: this.dateProvider,
           notify: this.notifyPriceFloorNotice,
           quotationResponse,
           quotationPayload,
